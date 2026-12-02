@@ -19,6 +19,14 @@ Generated reports retain this attribution. The Windows-generated English voice
 prompts are local speech synthesis output, not clips copied from a navigation
 product or proprietary voice pack.
 
+ALPR camera tiles (`sdcard/cameras/`, the copy in
+`versions/esp-mapper/sd-map-builder/assets/cameras/`, and `drive/camera-health.bin`)
+are built from OpenStreetMap nodes and ways tagged `surveillance:type=ALPR`.
+Map data © OpenStreetMap contributors, licensed under the ODbL 1.0:
+https://www.openstreetmap.org/copyright
+Keep this attribution with any copy of the camera data you share. The camera
+health file stores a source date of 0 because the original date is not recorded.
+
 The ES3C35P register initialization values in
 `arduino/OfflineMapNavigator/ST77922_Init.h` are adapted from the ES3C35P board
 implementation in https://github.com/78/xiaozhi-esp32 (accessed 2026-10-14).
