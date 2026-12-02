@@ -30,6 +30,9 @@
 #define CONFIG_SDMMC_CLK 5
 #define CONFIG_SDMMC_CMD 4
 #define CONFIG_SDMMC_D0 6
+#define CONFIG_SDMMC_D1 7
+#define CONFIG_SDMMC_D2 2
+#define CONFIG_SDMMC_D3 3
 #define CONFIG_AUDIO_AMP_PIN 1 // active LOW; keep HIGH when idle
 #define CONFIG_AUDIO_MCLK 17
 #define CONFIG_AUDIO_BCLK 18

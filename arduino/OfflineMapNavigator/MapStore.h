@@ -12,6 +12,14 @@ class MapStore {
   explicit MapStore(fs::FS &fs) : fs_(fs),cache_(fs) {}
   void enableCache(size_t bytes){cache_.configure(bytes);}
   void clearCache(){cache_.clear();}
+  // Time budget for one map frame, as a millis() deadline; 0 disables it. Past the
+  // deadline the visit stops, so the loop can answer touches, and truncated() is
+  // set so the caller draws the rest on a later frame.
+  static inline uint32_t frameDeadline = 0;
+  bool truncated() const { return truncated_; }
+  bool verifyCache(){return cache_.verify();}
+  uint32_t cacheRepairs()const{return cache_.repairs();}
+  uint32_t cacheEvictions()const{return cache_.evictions();}
   uint32_t cacheGeneration()const{return cache_.generation();}
   size_t cachedBytes()const{return cache_.bytes();}
   uint32_t cacheHits()const{return cache_.hits();}
@@ -60,6 +68,7 @@ class MapStore {
                             uint16_t screenHeight) const;
   bool viewCouldContain(const ViewBounds &bounds, const GeoPoint *points,
                         uint16_t pointCount) const;
+  bool truncated_ = false;
   bool visitTile(const Tile &tile, const ViewBounds &bounds,
                  const LayerSettings &layers, FeatureVisitor visitor,
                  void *context, uint8_t activeZoom, uint8_t quality, bool overview, bool &stopped);

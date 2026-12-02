@@ -356,6 +356,11 @@ bool MapStore::visitTile(const Tile &tile, const ViewBounds &bounds,
       if (inRing) { valid = false; break; }
       inFeature = false;
     }
+    if (frameDeadline && millis() > frameDeadline) {
+      truncated_ = true;
+      stopped = true;
+      break;
+    }
     FeatureGeometry geometry;
     geometry.kind = kind; geometry.flags = feature.flags;
     geometry.minLatE6 = tile.minLatE6; geometry.minLonE6 = tile.minLonE6;
@@ -383,6 +388,7 @@ bool MapStore::visitVisible(const MapView &view, const LayerSettings &layers,
   if (!index) return false;
   const ViewBounds bounds = viewportBounds(view, screenWidth, screenHeight);
   bool found = false, valid = true, stopped = false;
+  truncated_ = false;
   char line[128];
   // Stream every overlapping clipped tile once. No separate current-tile pass:
   // viewports near a seam need neighboring tiles even before the GPS crosses it.
@@ -392,6 +398,10 @@ bool MapStore::visitVisible(const MapView &view, const LayerSettings &layers,
     if (!parseIndexLine(line, tile) ||
         !intersects(tile.minLatE6, tile.minLonE6, tile.maxLatE6, tile.maxLonE6,
                     bounds.minLatE6, bounds.minLonE6, bounds.maxLatE6, bounds.maxLonE6)) continue;
+    if (frameDeadline && millis() > frameDeadline) {
+      truncated_ = true;
+      break;
+    }
     found = true;
     valid = visitTile(tile, bounds, layers, visitor, context, activeZoom, quality, overview, stopped) && valid;
     if (stopped) break;
@@ -413,6 +423,6 @@ void MapStore::prefetchNearby(){
         current_.minLatE6-latPad,current_.minLonE6-lonPad,current_.maxLatE6+latPad,current_.maxLonE6+lonPad))continue;
     char path[96];snprintf(path,sizeof(path),"%s/%s",CONFIG_MAPS_DIR,tile.fileName);
     if(cache_.contains(path))continue;
-    const auto lease=cache_.acquire(path);cache_.release(lease.slot);return;
+    const auto lease=cache_.acquire(path,false);cache_.release(lease.slot);return;
   }
 }

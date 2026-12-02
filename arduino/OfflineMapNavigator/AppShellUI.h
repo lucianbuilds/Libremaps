@@ -3,8 +3,8 @@ void beginEditor(EditTarget target,Page returnTo,const char *initial);
 bool handlePager(uint16_t x,uint16_t y,uint8_t &offset,uint16_t total);
 void loadBookmarks();void populateRouteElevation();
 extern bool driveAdvisoryAudio;
-constexpr uint8_t kSystemSettingCount=10;
-const char *appSettingNames[]={"Maps","Driving","Waypoints","Daylight","Emergency","Bookmarks","Device"};
+constexpr uint8_t kSystemSettingCount=6;
+const char *appSettingNames[]={"Maps","Driving","Waypoints","Weather","Emergency","Bookmarks","Device"};
 uint8_t waypointRow(uint8_t row){
   if(!favoritesFirst)return row;unsigned seen=0;
   for(unsigned pass=0;pass<2;++pass)for(unsigned i=0;i<navigation.waypointCount;++i)if(navigation.waypoints[i].favorite==(pass==0)){if(seen++==row)return i;}
@@ -14,7 +14,7 @@ void renderLauncher(bool other){
   tft.fillScreen(C_BG);if(other)pageHeader("Other");else{tft.setTextColor(C_TEXT,C_BG);tft.drawString("Libremaps",16,10,4);}
   static const char *mainNames[]={"Maps","Driving","Waypoints","Compass","Settings","Other"};
   static const uint8_t mainIcons[]={0,12,1,2,5,13};
-  static const char *otherNames[]={"Daylight","Elevation","Emergency","Device","Bookmarks","Routes"};
+  static const char *otherNames[]={"Weather","Elevation","Emergency","Device","Bookmarks","Routes"};
   static const uint8_t otherIcons[]={4,9,8,10,7,6};
   const int cw=(screenWidth()-24)/2,ch=(screenHeight()-72)/3;
   for(unsigned i=0;i<6;++i){const int x=12+(i%2)*cw,y=56+(i/2)*ch,cx=x+cw/2,size=min(56,ch-23);
@@ -39,26 +39,65 @@ void handleLauncherTouch(uint16_t x,uint16_t y,bool other){
   const int cw=(screenWidth()-24)/2,ch=(screenHeight()-72)/3;const unsigned row=(y-56)/ch,col=x>=12+cw?1:0;
   if(row<3&&x>=12&&x<screenWidth()-12)launchApp(row*2+col,other);
 }
+// Settings root: General, GPS, Wi-Fi, Power, Device information, Apps.
 void renderSettingsRoot(){
   pageHeader("Settings");
+  static const char *names[]={"General  >","GPS  >",nullptr,"Power  >","Device information","Apps  >"};
   for(unsigned row=0;row<listPageSize()&&settingsOffset+row<kSystemSettingCount;++row){const unsigned i=settingsOffset+row;const int y=50+row*listRowHeight();char text[80];
-    if(i==4||i==5){toggleRow(y,i==4?"Low power":"Glove controls",i==4?lowPowerMode:gloveControls);continue;}
-    switch(i){case 0:snprintf(text,sizeof(text),"Orientation: %s",isPortrait()?"Portrait":"Landscape");break;case 1:snprintf(text,sizeof(text),"Appearance: %s",theme==0?"Light":theme==1?"Night":"Red");break;
-      case 2:snprintf(text,sizeof(text),"Local time / UTC offset");break;case 3:snprintf(text,sizeof(text),"Clock: %s",clock24Hour?"24-hour":"12-hour");break;
-      case 6:snprintf(text,sizeof(text),"GPS / Power");break;case 7:snprintf(text,sizeof(text),"Apps  >");break;case 8:snprintf(text,sizeof(text),"Device information");break;default:snprintf(text,sizeof(text),"Wireless: off (not enabled)");}
+    if(i==2){if(WifiLink::connected())snprintf(text,sizeof(text),"Wi-Fi: %s",WiFi.SSID().c_str());else snprintf(text,sizeof(text),"Wi-Fi: %s",WifiLink::state.enabled?"not connected":"off");}
+    else snprintf(text,sizeof(text),"%s",names[i]);
     roundedButton(10,y,screenWidth()-20,listRowHeight()-4,text);
   }listPager(settingsOffset,kSystemSettingCount);
 }
 void handleSettingsRoot(uint16_t x,uint16_t y){
   if(y<48&&x<100){page=appReturn==Page::Map?Page::Map:Page::Home;return;}
   if(handlePager(x,y,settingsOffset,kSystemSettingCount)||y<50||y>=50+listPageSize()*listRowHeight())return;
-  const unsigned i=settingsOffset+(y-50)/listRowHeight();optionReturn=Page::SystemSettings;optionOffset=0;
+  const unsigned i=settingsOffset+(y-50)/listRowHeight();
+  switch(i){
+    case 0:page=Page::GeneralSettings;settingsOffset=0;return;
+    case 1:appReturn=Page::SystemSettings;page=Page::Health;return;
+    case 2:appReturn=Page::SystemSettings;page=Page::Wifi;if(WifiLink::state.enabled)WifiLink::startScan();return;
+    case 3:page=Page::PowerSettings;settingsOffset=0;return;
+    case 4:deviceReturn=Page::SystemSettings;page=Page::Device;deviceSdTotal=sdReady?SD.totalBytes():0;deviceSdUsed=sdReady?SD.usedBytes():0;return;
+    case 5:page=Page::AppsSettings;settingsOffset=0;return;
+    default:return;}
+}
+// General: orientation, appearance, local time, clock format, glove controls.
+constexpr uint8_t kGeneralSettingCount=7;
+void renderGeneralSettings(){
+  pageHeader("General");
+  for(unsigned row=0;row<listPageSize()&&settingsOffset+row<kGeneralSettingCount;++row){const unsigned i=settingsOffset+row;const int y=50+row*listRowHeight();char text[80];
+    switch(i){case 0:snprintf(text,sizeof(text),"Orientation: %s",isPortrait()?"Portrait":"Landscape");break;case 1:snprintf(text,sizeof(text),"Appearance: %s",theme==0?"Light":theme==1?"Night":"Red");break;
+      case 2:snprintf(text,sizeof(text),"Local time / UTC offset");break;case 3:snprintf(text,sizeof(text),"Clock: %s",clock24Hour?"24-hour":"12-hour");break;
+      default:text[0]=0;}
+    if(i==4)toggleRow(y,"Glove controls",gloveControls);
+    else if(i==5)toggleRow(y,"Small status icons",smallStatusIcons);
+    else if(i==6)toggleRow(y,"Auto time zone",autoZone);
+    else roundedButton(10,y,screenWidth()-20,listRowHeight()-4,text);
+  }listPager(settingsOffset,kGeneralSettingCount);
+}
+void handleGeneralSettings(uint16_t x,uint16_t y){
+  if(y<48&&x<100){page=Page::SystemSettings;settingsOffset=0;return;}
+  if(handlePager(x,y,settingsOffset,kGeneralSettingCount)||y<50||y>=50+listPageSize()*listRowHeight())return;
+  const unsigned i=settingsOffset+(y-50)/listRowHeight();if(i>=kGeneralSettingCount)return;
+  optionReturn=Page::GeneralSettings;optionOffset=0;
   switch(i){case 0:optionKind=UiOptions::Kind::Orientation;page=Page::Options;return;case 1:optionKind=UiOptions::Kind::Theme;page=Page::Options;return;
-    case 2:optionKind=UiOptions::Kind::LocalTime;page=Page::Options;return;case 3:clock24Hour=!clock24Hour;break;case 4:lowPowerMode=!lowPowerMode;setBacklight();break;case 5:gloveControls=!gloveControls;break;
-    case 6:appReturn=Page::SystemSettings;page=Page::Health;break;case 7:page=Page::AppsSettings;settingsOffset=0;break;
-    case 8:deviceReturn=Page::SystemSettings;page=Page::Device;deviceSdTotal=sdReady?SD.totalBytes():0;deviceSdUsed=sdReady?SD.usedBytes():0;break;
-    case 9:showNotice("Wi-Fi and Bluetooth TX are disabled");break;default:return;}
+    case 2:optionKind=UiOptions::Kind::LocalTime;page=Page::Options;return;case 3:clock24Hour=!clock24Hour;break;case 4:gloveControls=!gloveControls;break;case 5:smallStatusIcons=!smallStatusIcons;break;case 6:autoZone=!autoZone;autoZoneDone=false;break;
+    default:return;}
   saveSettings();
+}
+// Power: low power mode, and battery / power details.
+void renderPowerSettings(){
+  pageHeader("Power");
+  toggleRow(50,"Low power mode",lowPowerMode);
+  roundedButton(10,50+listRowHeight(),screenWidth()-20,listRowHeight()-4,"Battery / power  >");
+}
+void handlePowerSettings(uint16_t x,uint16_t y){
+  if(y<48&&x<100){page=Page::SystemSettings;settingsOffset=0;return;}
+  if(y<50||y>=50+2*listRowHeight())return;
+  const unsigned i=(y-50)/listRowHeight();
+  if(i==0){lowPowerMode=!lowPowerMode;setBacklight();saveSettings();return;}
+  healthDetailsReturn=Page::PowerSettings;page=Page::HealthDetails;listOffset=0;
 }
 void renderAppsSettings(){pageHeader("Apps");for(unsigned row=0;row<listPageSize()&&settingsOffset+row<7;++row)roundedButton(10,50+row*listRowHeight(),screenWidth()-20,listRowHeight()-4,appSettingNames[settingsOffset+row]);listPager(settingsOffset,7);}
 unsigned appSettingsRows(){static const unsigned counts[]={9,7,3,2,2,2,2};return counts[appSettingsIndex];}
