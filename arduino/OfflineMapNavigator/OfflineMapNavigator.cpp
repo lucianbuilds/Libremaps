@@ -3277,7 +3277,7 @@ void loadMetadata() {
 
 void bootProgress(const char *stage,uint8_t percent){
   Serial.printf("[BOOT] %u%% %s\n",percent,stage);
-  loadingScreen("FlockMapper",stage,percent);
+  loadingScreen("Libremaps",stage,percent);
 }
 void setup() {
   // Do not initialize a Wi-Fi/IP stack. These stop calls are safe when the

@@ -1,4 +1,4 @@
-# FlockMapper
+# Libremaps
 
 Offline maps, navigation, camera advisories, driving dashboards and local SD tools
 for the Hosyond / LCDWIKI ES3C35P ESP32-S3 display with its built-in speaker.
@@ -28,10 +28,10 @@ regression evidence; physical display, touch, speaker and driving checks remain.
 
 Open `arduino/OfflineMapNavigator/OfflineMapNavigator.ino` in Arduino IDE and follow
 [the S3 board settings](tools/S3_FLASHING.md). The host-tested build script is
-`tools/build_flockmapper.ps1`. Firmware binaries are generated in the ignored
+`tools/build_libremaps.ps1`. Firmware binaries are generated in the ignored
 `build` directory; a firmware upload does not install SD assets.
 
-The generated **release/FlockMapper-sd-update.zip** contains the supplied camera
+The generated **release/Libremaps-sd-update.zip** contains the supplied camera
 pack, matching search index, integrity metadata and alert clips. Preserve personal
 waypoints, traces, journals and reminders. For custom/expanded map indexes, rebuild
 search shards against the card's own `places.csv` instead of replacing it with the

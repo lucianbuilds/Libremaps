@@ -30,7 +30,7 @@ def main():
     root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sd-root', type=Path, default=root / 'sdcard')
-    parser.add_argument('--output', type=Path, default=root / 'release/FlockMapper-sd-update.zip')
+    parser.add_argument('--output', type=Path, default=root / 'release/Libremaps-sd-update.zip')
     args = parser.parse_args()
     print(f'Packaged {package(args.sd_root, args.output)} assets in {args.output}')
 

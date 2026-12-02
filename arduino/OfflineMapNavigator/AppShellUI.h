@@ -11,7 +11,7 @@ uint8_t waypointRow(uint8_t row){
   return row;
 }
 void renderLauncher(bool other){
-  tft.fillScreen(C_BG);if(other)pageHeader("Other");else{tft.setTextColor(C_TEXT,C_BG);tft.drawString("FlockMapper",16,10,4);}
+  tft.fillScreen(C_BG);if(other)pageHeader("Other");else{tft.setTextColor(C_TEXT,C_BG);tft.drawString("Libremaps",16,10,4);}
   static const char *mainNames[]={"Maps","Driving","Waypoints","Compass","Settings","Other"};
   static const uint8_t mainIcons[]={0,12,1,2,5,13};
   static const char *otherNames[]={"Daylight","Elevation","Emergency","Device","Bookmarks","Routes"};

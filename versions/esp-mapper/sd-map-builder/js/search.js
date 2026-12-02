@@ -1,7 +1,7 @@
 /*
  * Search shard builder: a browser port of tools/build_search_tiles.py.
  * Turns places.csv text into the FMSEAR02 spatial.idx directory and spatial.csv data
- * that the FlockMapper firmware reads for nearest-first search. Requires js/zip.js
+ * that the Libremaps firmware reads for nearest-first search. Requires js/zip.js
  * (for CRC-32). Byte layout must match the Python builder exactly.
  */
 (function (global) {

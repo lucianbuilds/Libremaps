@@ -7,7 +7,7 @@ an SD package (`.zip`) you copy to a FAT32 microSD card.
 
 The conversion is a browser port of `tools/geojson_to_mpk.py`, including the
 `search/spatial.idx` and `spatial.csv` shards from `tools/build_search_tiles.py`
-that the FlockMapper firmware uses for search. It produces the same bytes for the
+that the Libremaps firmware uses for search. It produces the same bytes for the
 same input (checked with SHA-256 against the Python converter).
 
 The package also includes the 15 voice clips from `sdcard/audio` (copied to

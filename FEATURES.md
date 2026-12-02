@@ -1,4 +1,4 @@
-# FlockMapper: current interface and driving tools
+# Libremaps: current interface and driving tools
 
 Home contains **Maps, Driving, Waypoints, Compass, Settings, Other**. Maps and
 Driving share the first row. Other contains Daylight, Elevation, Emergency,
@@ -143,7 +143,7 @@ Preserve personal tracks, waypoints, `/drive/trips`, journals, and reminder file
 Copy the updated `search` folder, the two new audio clips, and
 `drive/camera-health.bin` from this project's `sdcard` folder. Existing map artwork
 does not need replacing. A firmware upload alone does not install SD files.
-The generated `release/FlockMapper-sd-update.zip` bundles the supplied search,
+The generated `release/Libremaps-sd-update.zip` bundles the supplied search,
 camera, health, and four alert-audio assets. It contains no personal waypoint,
 journal, trip, or reminder files. Use its Oakland search files only with the
 matching supplied map dataset; rebuild search metadata for custom maps.

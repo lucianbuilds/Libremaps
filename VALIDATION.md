@@ -1,4 +1,4 @@
-# FlockMapper validation — October 29, 2026
+# Libremaps validation — October 29, 2026
 
 ## Firmware build
 
@@ -7,7 +7,7 @@ USB CDC; app3M_fat9M_16MB partitions. The integrated launcher, app settings,
 status bar, waypoint management, six driving dashboards, ten driving tools,
 and generalized spatial search compile successfully.
 
-Final build from the published FlockMapper project:
+Final build from the published Libremaps project:
 
 - Application: 847,499 / 3,145,728 bytes (26%).
 - Static RAM: 156,496 / 327,680 bytes (47%); 171,184 bytes remain before runtime allocations.
