@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SD Map Builder — Offline Map Navigator</title>
+  <meta name="description" content="Build SD-card map packs for the Offline Map Navigator from OpenStreetMap data.">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="style.css">
+  <script>
+    // Apply the saved or system theme before the page paints.
+    (function () {
+      var saved = null;
+      try { saved = localStorage.getItem('sdmb-theme'); } catch (e) {}
+      var dark = saved ? saved === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+      document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+    })();
+  </script>
+</head>
+<body data-view="home">
+  <header class="top">
+    <div>
+      <h1>SD Map Builder</h1>
+      <p class="sub">Create map files for the Offline Map Navigator from OpenStreetMap, right in your browser.</p>
+    </div>
+    <div class="top-actions">
+      <button type="button" id="switchView" class="primary">Quick setup <span aria-hidden="true">→</span></button>
+      <label class="units">Units
+        <select id="units" aria-label="Distance units">
+          <option value="metric">Metric (km)</option>
+          <option value="imperial">Imperial (mi)</option>
+        </select>
+      </label>
+      <button type="button" id="themeToggle" class="ghost" aria-label="Toggle dark or light theme">Dark theme</button>
+    </div>
+  </header>
+
+  <main id="homeView" class="view">
+    <section class="card home">
+      <h2>How do you want to set this up?</h2>
+      <p class="hint">Both create the same package. Each step on its own page, or all options on one page.</p>
+      <div class="home-choices">
+        <button type="button" id="quickStart" class="primary big">Quick setup <span aria-hidden="true">→</span></button>
+        <p class="hint">One step at a time, with a short explanation of each choice. Recommended for a first card.</p>
+        <button type="button" id="advancedStart" class="secondary big">Advanced setup</button>
+        <p class="hint">Every option on one page: presets, share links, server options, and voice clips.</p>
+      </div>
+    </section>
+  </main>
+
+  <main id="setupView" class="view hidden">
+    <section class="card advanced-only" id="presetsCard">
+      <h2>Presets and share link</h2>
+      <div class="inline wrap">
+        <select id="presetSelect" aria-label="Preset"></select>
+        <button type="button" id="presetApply" class="secondary">Apply preset</button>
+        <button type="button" id="presetDelete" class="secondary">Delete</button>
+      </div>
+      <div class="inline wrap">
+        <input id="presetName" type="text" placeholder="Name for these settings" autocomplete="off" aria-label="Preset name">
+        <button type="button" id="presetSave" class="secondary">Save settings</button>
+      </div>
+      <p id="presetStatus" class="hint" aria-live="polite"></p>
+      <div class="inline wrap">
+        <button type="button" id="shareLink" class="secondary">Copy share link</button>
+        <span id="shareStatus" class="hint"></span>
+      </div>
+      <p class="hint">Presets set features, radius, and detail. They keep the current center. The share link also includes the center, so anyone you send it to learns that location. Saved presets stay in this browser.</p>
+    </section>
+
+    <section class="card step-card" id="stepArea" data-step="1">
+      <h2><span class="step">1</span> Choose the area</h2>
+      <p class="quick-explain">Pick the middle of the area you want on the device. Click the map, type coordinates, or search for a place. Then choose how far out to go with the radius.</p>
+      <p class="hint">Click the map or type coordinates. The circle shows the capture radius.</p>
+      <div class="grid-2">
+        <label>Center (latitude, longitude)
+          <input id="center" type="text" inputmode="decimal" placeholder="37.8044, -122.2712" autocomplete="off">
+        </label>
+        <label>Or search for a place
+          <span class="inline">
+            <input id="placeQuery" type="search" placeholder="e.g. Mount Tamalpais" autocomplete="off">
+            <button type="button" id="findPlace" class="secondary">Find</button>
+          </span>
+        </label>
+      </div>
+      <div class="inline wrap">
+        <button type="button" id="myLocation" class="secondary">Use my location</button>
+        <span id="placeResult" class="hint"></span>
+      </div>
+      <div id="map" class="map" role="region" aria-label="Map preview"></div>
+      <p id="mapFallback" class="hint hidden">The map preview could not load (offline or blocked). Coordinates still work.</p>
+      <label class="range-row">Capture radius
+        <span class="inline">
+          <input id="radius" type="range" min="1" max="50" step="1" value="5">
+          <output id="radiusOut">5 km</output>
+        </span>
+      </label>
+      <p id="radiusWarn" class="warn hidden"></p>
+    </section>
+
+    <section class="card step-card" id="stepFeatures" data-step="2">
+      <h2><span class="step">2</span> Features to include</h2>
+      <p class="quick-explain">Base covers the main roads, rivers and lakes, parks, peaks, and key points. Most people start with Base. Add Trails if you want footpaths and tracks. Anything you do not check is left off the card.</p>
+      <details id="featureMenu" class="dropdown">
+        <summary><span>Features</span> <span id="featureSummary" class="summary-value">Base</span></summary>
+        <div class="dropdown-body">
+          <button type="button" id="selectAll" class="secondary">All</button>
+          <ul id="groupList" class="checks"></ul>
+        </div>
+      </details>
+      <div id="beyondBlock" class="hidden">
+        <details id="beyondMenu" class="dropdown">
+          <summary><span id="beyondTitle">Beyond 30 km</span> <span id="beyondSummary" class="summary-value">Base</span></summary>
+          <div class="dropdown-body">
+            <fieldset class="choices">
+              <legend class="sr">Beyond 30 km</legend>
+              <label class="check">
+                <input type="radio" name="beyond" value="base" checked>
+                <span><strong>Base</strong><small>The Base set only: main roads, rivers and lakes, parks, peaks, and key points.</small></span>
+              </label>
+              <label class="check">
+                <input type="radio" name="beyond" value="trails">
+                <span><strong>Trails</strong><small>Paths, footways, tracks, cycleways, bridleways, and steps only.</small></span>
+              </label>
+            </fieldset>
+          </div>
+        </details>
+        <p id="beyondHint" class="hint">Within 30 km of the center you get the features you check. Beyond 30 km you get one layer of your choice, which keeps large areas manageable.</p>
+      </div>
+      <p id="featureWarn" class="warn hidden"></p>
+    </section>
+
+    <section class="card step-card" id="stepDetail" data-step="3">
+      <h2><span class="step">3</span> Detail level</h2>
+      <p class="quick-explain">Standard works well for most areas. Choose Low for a very large area or a small card, and High only for a small area where you want fine detail.</p>
+      <fieldset class="choices">
+        <legend class="sr">Detail level</legend>
+        <label class="choice">
+          <input type="radio" name="detail" value="low">
+          <span><strong>Low</strong><small>5 km tiles, 5 m simplification. Smallest files.</small></span>
+        </label>
+        <label class="choice">
+          <input type="radio" name="detail" value="standard" checked>
+          <span><strong>Standard (recommended)</strong><small>2 km tiles, 2 m simplification. Matches the supplied Oakland maps.</small></span>
+        </label>
+        <label class="choice">
+          <input type="radio" name="detail" value="high">
+          <span><strong>High</strong><small>1 km tiles, 0.5 m simplification. More files and more memory on the device.</small></span>
+        </label>
+      </fieldset>
+      <details class="advanced advanced-only">
+        <summary>Advanced: data server and saved responses</summary>
+        <label>Overpass server
+          <select id="server"></select>
+        </label>
+        <div class="inline wrap">
+          <span id="serverStatus" class="hint">Not checked</span>
+          <button type="button" id="checkServer" class="secondary">Check server</button>
+        </div>
+        <p class="hint">Requests go directly from your browser to the server you pick. A server that is slow or returns 502 is usually overloaded: wait, or choose another one. The build retries transient errors automatically.</p>
+        <div class="inline wrap">
+          <span id="cacheStatus" class="hint">Checking saved responses…</span>
+          <button type="button" id="clearCache" class="secondary">Clear saved responses</button>
+        </div>
+        <p class="hint">Responses from successful queries are kept for 7 days so a failed build can resume. They stay in this browser only.</p>
+      </details>
+    </section>
+
+    <section class="card step-card" id="stepCamera" data-step="4">
+      <h2><span class="step">4</span> Voice clips and camera alerts</h2>
+      <p class="quick-explain">The device speaks turn directions and camera alerts with clips that are already included. Choose whether it should also show ALPR (license-plate reader) cameras from the DeFlock map data for your area.</p>
+      <div class="advanced-only">
+        <p class="hint">The package always includes the 15 voice clips for spoken navigation and alerts (<code>audio/</code>). To use your own voice, add WAV files with the same names below. They replace the bundled clip. The firmware needs 16 kHz, mono, 16-bit PCM WAV.</p>
+        <label class="file">
+          <span>Replace voice clips</span>
+          <input id="extras" type="file" multiple accept=".wav,audio/wav">
+        </label>
+        <ul id="extraList" class="file-list"></ul>
+      </div>
+      <fieldset class="choices">
+        <legend>Camera alerts (ALPR)</legend>
+        <label class="choice">
+          <input type="radio" name="cameras" value="none" checked>
+          <span><strong>None</strong><small>No camera alerts on the card.</small></span>
+        </label>
+        <label class="choice">
+          <input type="radio" name="cameras" value="deflock">
+          <span><strong>ALPR cameras from DeFlock for this area</strong><small>Fetches ALPR points (OpenStreetMap surveillance:type=ALPR) inside the radius and writes the firmware's camera tiles and health file. Replaces the supplied pack.</small></span>
+        </label>
+        <label class="choice advanced-only">
+          <input type="radio" name="cameras" value="supplied">
+          <span><strong>Supplied Oakland camera pack</strong><small>Oakland ALPR and speed-camera tiles (about 0.17 MB) with the camera health file. Coverage is only Oakland.</small></span>
+        </label>
+      </fieldset>
+    </section>
+
+    <section class="card step-card" id="stepBuild" data-step="5">
+      <h2><span class="step">5</span> Build the package</h2>
+      <p class="quick-explain">Press Build. The page downloads the map data for your area and creates the package. Larger areas take longer, and you can cancel at any time.</p>
+      <div class="inline wrap">
+        <button type="button" id="estimate" class="secondary">Estimate size</button>
+        <button type="button" id="build" class="primary">Build SD package</button>
+        <button type="button" id="cancel" class="secondary hidden">Cancel</button>
+      </div>
+      <div id="estimateBox" class="estimate hidden" aria-live="polite"></div>
+      <label class="card-size">Card size for the fit check
+        <select id="cardSize">
+          <option value="8">8 GB</option>
+          <option value="16">16 GB</option>
+          <option value="32" selected>32 GB</option>
+          <option value="64">64 GB</option>
+          <option value="128">128 GB</option>
+        </select>
+      </label>
+      <p class="hint">FAT32 cards are usually 32 GB or smaller. Larger cards often ship formatted as exFAT, and the firmware docs call for FAT32.</p>
+      <div id="progressBox" class="progress hidden" aria-live="polite">
+        <p id="progressText" class="hint"></p>
+        <progress id="progressBar"></progress>
+      </div>
+      <ol id="log" class="log" aria-live="polite"></ol>
+      <div id="stats" class="stats hidden"></div>
+      <p><a id="download" class="button hidden" download>Download SD package (.zip)</a></p>
+    </section>
+
+    <section class="card step-card" id="stepCheck" data-step="6">
+      <h2><span class="step">6</span> Check and install</h2>
+      <div id="installHelp" class="hidden">
+        <p class="quick-explain">Before you copy anything, check the package. Then follow these steps.</p>
+        <ol class="steps">
+          <li>Download the package, then unzip it on your computer.</li>
+          <li>Format the microSD card as FAT32. Choose FAT32 in the card's format tool, not exFAT.</li>
+          <li>Copy everything inside the unzipped folder to the root of the card. Do not copy the folder itself.</li>
+          <li>Eject the card safely, put it in the device, and power it on.</li>
+        </ol>
+        <p class="hint">The package holds no personal data. Tracks, waypoints, and your own routes stay on the card and are never replaced by this package.</p>
+        <p><a id="downloadAgain" class="button" download>Download SD package (.zip)</a></p>
+      </div>
+
+      <div id="quickCheck" class="quick-only">
+        <p class="quick-explain">We are checking that the package covers your area before you install it. You can skip this check.</p>
+        <div class="inline wrap">
+          <span id="checkSpinner" class="spinner hidden" aria-hidden="true"></span>
+          <span id="quickCheckStatus" class="hint" aria-live="polite">Waiting for a package.</span>
+          <button type="button" id="skipCheck" class="secondary">Skip check</button>
+        </div>
+      </div>
+
+      <div id="checkDetails">
+        <p class="hint advanced-only">Shows how much of the circle the map tiles cover. Check the built package, or a card's own <code>maps/index.csv</code> before you go out. Tile outlines appear on the map.</p>
+        <div class="inline wrap advanced-only">
+          <button type="button" id="checkBuilt" class="secondary" disabled>Check built package</button>
+          <label class="file advanced-only">
+            <span>Check a card's index.csv</span>
+            <input id="cardIndex" type="file" accept=".csv,text/csv">
+          </label>
+        </div>
+        <div id="verifyResult" class="estimate hidden" aria-live="polite"></div>
+        <div id="coverageResult" class="estimate hidden" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <nav id="quickNav" class="quick-only quick-nav" aria-label="Quick setup steps">
+      <button type="button" id="quickBack" class="secondary">← Back</button>
+      <span id="quickStepLabel" class="hint"></span>
+      <button type="button" id="quickNext" class="primary">Next →</button>
+    </nav>
+  </main>
+
+  <footer>
+    <p><strong>Privacy:</strong> No accounts, cookies, or analytics. Your area is sent only to the Overpass server you choose, and place search sends the text you typed to OpenStreetMap's Nominatim service. Your theme and units choice are the only things saved, in this browser.</p>
+    <p><strong>Data:</strong> Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> (ODbL). Keep this attribution with the maps you share. Map tiles preview from OpenStreetMap.</p>
+  </footer>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="js/mpk.js"></script>
+  <script src="js/overpass.js"></script>
+  <script src="js/zip.js"></script>
+  <script src="js/search.js"></script>
+  <script src="js/coverage.js"></script>
+  <script src="js/cache.js"></script>
+  <script src="js/alpr.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

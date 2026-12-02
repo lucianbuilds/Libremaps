@@ -1,0 +1,384 @@
+{
+ "files": [
+  {
+   "sd": "/audio/alpr_camera.wav",
+   "url": "audio/alpr_camera.wav",
+   "bytes": 81006
+  },
+  {
+   "sd": "/audio/continue.wav",
+   "url": "audio/continue.wav",
+   "bytes": 85006
+  },
+  {
+   "sd": "/audio/exit_roundabout.wav",
+   "url": "audio/exit_roundabout.wav",
+   "bytes": 63406
+  },
+  {
+   "sd": "/audio/geofence.wav",
+   "url": "audio/geofence.wav",
+   "bytes": 78766
+  },
+  {
+   "sd": "/audio/maneuver_ahead.wav",
+   "url": "audio/maneuver_ahead.wav",
+   "bytes": 127726
+  },
+  {
+   "sd": "/audio/off_route.wav",
+   "url": "audio/off_route.wav",
+   "bytes": 137326
+  },
+  {
+   "sd": "/audio/prepare_left.wav",
+   "url": "audio/prepare_left.wav",
+   "bytes": 97166
+  },
+  {
+   "sd": "/audio/prepare_right.wav",
+   "url": "audio/prepare_right.wav",
+   "bytes": 95406
+  },
+  {
+   "sd": "/audio/roundabout.wav",
+   "url": "audio/roundabout.wav",
+   "bytes": 133166
+  },
+  {
+   "sd": "/audio/route_ends.wav",
+   "url": "audio/route_ends.wav",
+   "bytes": 134606
+  },
+  {
+   "sd": "/audio/speed_camera.wav",
+   "url": "audio/speed_camera.wav",
+   "bytes": 66766
+  },
+  {
+   "sd": "/audio/speed_limit.wav",
+   "url": "audio/speed_limit.wav",
+   "bytes": 148046
+  },
+  {
+   "sd": "/audio/turn_left.wav",
+   "url": "audio/turn_left.wav",
+   "bytes": 48846
+  },
+  {
+   "sd": "/audio/turn_right.wav",
+   "url": "audio/turn_right.wav",
+   "bytes": 47246
+  },
+  {
+   "sd": "/audio/u_turn.wav",
+   "url": "audio/u_turn.wav",
+   "bytes": 110926
+  },
+  {
+   "sd": "/cameras/manifest.json",
+   "url": "cameras/manifest.json",
+   "bytes": 90
+  },
+  {
+   "sd": "/cameras/v1/374/-1220.bin",
+   "url": "cameras/v1/374/-1220.bin",
+   "bytes": 968
+  },
+  {
+   "sd": "/cameras/v1/374/-1222.bin",
+   "url": "cameras/v1/374/-1222.bin",
+   "bytes": 4136
+  },
+  {
+   "sd": "/cameras/v1/374/-1223.bin",
+   "url": "cameras/v1/374/-1223.bin",
+   "bytes": 2744
+  },
+  {
+   "sd": "/cameras/v1/374/-1224.bin",
+   "url": "cameras/v1/374/-1224.bin",
+   "bytes": 200
+  },
+  {
+   "sd": "/cameras/v1/374/-1225.bin",
+   "url": "cameras/v1/374/-1225.bin",
+   "bytes": 440
+  },
+  {
+   "sd": "/cameras/v1/375/-1219.bin",
+   "url": "cameras/v1/375/-1219.bin",
+   "bytes": 104
+  },
+  {
+   "sd": "/cameras/v1/375/-1220.bin",
+   "url": "cameras/v1/375/-1220.bin",
+   "bytes": 2696
+  },
+  {
+   "sd": "/cameras/v1/375/-1221.bin",
+   "url": "cameras/v1/375/-1221.bin",
+   "bytes": 3080
+  },
+  {
+   "sd": "/cameras/v1/375/-1223.bin",
+   "url": "cameras/v1/375/-1223.bin",
+   "bytes": 4808
+  },
+  {
+   "sd": "/cameras/v1/375/-1224.bin",
+   "url": "cameras/v1/375/-1224.bin",
+   "bytes": 6200
+  },
+  {
+   "sd": "/cameras/v1/375/-1225.bin",
+   "url": "cameras/v1/375/-1225.bin",
+   "bytes": 392
+  },
+  {
+   "sd": "/cameras/v1/375/-1226.bin",
+   "url": "cameras/v1/375/-1226.bin",
+   "bytes": 104
+  },
+  {
+   "sd": "/cameras/v1/376/-1218.bin",
+   "url": "cameras/v1/376/-1218.bin",
+   "bytes": 1016
+  },
+  {
+   "sd": "/cameras/v1/376/-1219.bin",
+   "url": "cameras/v1/376/-1219.bin",
+   "bytes": 3032
+  },
+  {
+   "sd": "/cameras/v1/376/-1220.bin",
+   "url": "cameras/v1/376/-1220.bin",
+   "bytes": 1400
+  },
+  {
+   "sd": "/cameras/v1/376/-1221.bin",
+   "url": "cameras/v1/376/-1221.bin",
+   "bytes": 6920
+  },
+  {
+   "sd": "/cameras/v1/376/-1222.bin",
+   "url": "cameras/v1/376/-1222.bin",
+   "bytes": 3848
+  },
+  {
+   "sd": "/cameras/v1/376/-1223.bin",
+   "url": "cameras/v1/376/-1223.bin",
+   "bytes": 104
+  },
+  {
+   "sd": "/cameras/v1/376/-1224.bin",
+   "url": "cameras/v1/376/-1224.bin",
+   "bytes": 1064
+  },
+  {
+   "sd": "/cameras/v1/376/-1225.bin",
+   "url": "cameras/v1/376/-1225.bin",
+   "bytes": 8792
+  },
+  {
+   "sd": "/cameras/v1/377/-1218.bin",
+   "url": "cameras/v1/377/-1218.bin",
+   "bytes": 1208
+  },
+  {
+   "sd": "/cameras/v1/377/-1219.bin",
+   "url": "cameras/v1/377/-1219.bin",
+   "bytes": 2168
+  },
+  {
+   "sd": "/cameras/v1/377/-1220.bin",
+   "url": "cameras/v1/377/-1220.bin",
+   "bytes": 5240
+  },
+  {
+   "sd": "/cameras/v1/377/-1221.bin",
+   "url": "cameras/v1/377/-1221.bin",
+   "bytes": 488
+  },
+  {
+   "sd": "/cameras/v1/377/-1222.bin",
+   "url": "cameras/v1/377/-1222.bin",
+   "bytes": 12488
+  },
+  {
+   "sd": "/cameras/v1/377/-1223.bin",
+   "url": "cameras/v1/377/-1223.bin",
+   "bytes": 8888
+  },
+  {
+   "sd": "/cameras/v1/377/-1224.bin",
+   "url": "cameras/v1/377/-1224.bin",
+   "bytes": 4088
+  },
+  {
+   "sd": "/cameras/v1/377/-1225.bin",
+   "url": "cameras/v1/377/-1225.bin",
+   "bytes": 17624
+  },
+  {
+   "sd": "/cameras/v1/377/-1226.bin",
+   "url": "cameras/v1/377/-1226.bin",
+   "bytes": 536
+  },
+  {
+   "sd": "/cameras/v1/378/-1217.bin",
+   "url": "cameras/v1/378/-1217.bin",
+   "bytes": 200
+  },
+  {
+   "sd": "/cameras/v1/378/-1220.bin",
+   "url": "cameras/v1/378/-1220.bin",
+   "bytes": 1592
+  },
+  {
+   "sd": "/cameras/v1/378/-1221.bin",
+   "url": "cameras/v1/378/-1221.bin",
+   "bytes": 1928
+  },
+  {
+   "sd": "/cameras/v1/378/-1222.bin",
+   "url": "cameras/v1/378/-1222.bin",
+   "bytes": 1688
+  },
+  {
+   "sd": "/cameras/v1/378/-1223.bin",
+   "url": "cameras/v1/378/-1223.bin",
+   "bytes": 17048
+  },
+  {
+   "sd": "/cameras/v1/378/-1224.bin",
+   "url": "cameras/v1/378/-1224.bin",
+   "bytes": 2936
+  },
+  {
+   "sd": "/cameras/v1/378/-1225.bin",
+   "url": "cameras/v1/378/-1225.bin",
+   "bytes": 2792
+  },
+  {
+   "sd": "/cameras/v1/378/-1226.bin",
+   "url": "cameras/v1/378/-1226.bin",
+   "bytes": 1112
+  },
+  {
+   "sd": "/cameras/v1/379/-1217.bin",
+   "url": "cameras/v1/379/-1217.bin",
+   "bytes": 824
+  },
+  {
+   "sd": "/cameras/v1/379/-1218.bin",
+   "url": "cameras/v1/379/-1218.bin",
+   "bytes": 2120
+  },
+  {
+   "sd": "/cameras/v1/379/-1219.bin",
+   "url": "cameras/v1/379/-1219.bin",
+   "bytes": 104
+  },
+  {
+   "sd": "/cameras/v1/379/-1220.bin",
+   "url": "cameras/v1/379/-1220.bin",
+   "bytes": 1592
+  },
+  {
+   "sd": "/cameras/v1/379/-1221.bin",
+   "url": "cameras/v1/379/-1221.bin",
+   "bytes": 4280
+  },
+  {
+   "sd": "/cameras/v1/379/-1222.bin",
+   "url": "cameras/v1/379/-1222.bin",
+   "bytes": 296
+  },
+  {
+   "sd": "/cameras/v1/379/-1223.bin",
+   "url": "cameras/v1/379/-1223.bin",
+   "bytes": 584
+  },
+  {
+   "sd": "/cameras/v1/379/-1224.bin",
+   "url": "cameras/v1/379/-1224.bin",
+   "bytes": 3272
+  },
+  {
+   "sd": "/cameras/v1/379/-1225.bin",
+   "url": "cameras/v1/379/-1225.bin",
+   "bytes": 392
+  },
+  {
+   "sd": "/cameras/v1/379/-1226.bin",
+   "url": "cameras/v1/379/-1226.bin",
+   "bytes": 1640
+  },
+  {
+   "sd": "/cameras/v1/380/-1218.bin",
+   "url": "cameras/v1/380/-1218.bin",
+   "bytes": 392
+  },
+  {
+   "sd": "/cameras/v1/380/-1219.bin",
+   "url": "cameras/v1/380/-1219.bin",
+   "bytes": 920
+  },
+  {
+   "sd": "/cameras/v1/380/-1220.bin",
+   "url": "cameras/v1/380/-1220.bin",
+   "bytes": 1208
+  },
+  {
+   "sd": "/cameras/v1/380/-1221.bin",
+   "url": "cameras/v1/380/-1221.bin",
+   "bytes": 488
+  },
+  {
+   "sd": "/cameras/v1/380/-1222.bin",
+   "url": "cameras/v1/380/-1222.bin",
+   "bytes": 3176
+  },
+  {
+   "sd": "/cameras/v1/380/-1223.bin",
+   "url": "cameras/v1/380/-1223.bin",
+   "bytes": 3608
+  },
+  {
+   "sd": "/cameras/v1/380/-1226.bin",
+   "url": "cameras/v1/380/-1226.bin",
+   "bytes": 680
+  },
+  {
+   "sd": "/cameras/v1/381/-1217.bin",
+   "url": "cameras/v1/381/-1217.bin",
+   "bytes": 104
+  },
+  {
+   "sd": "/cameras/v1/381/-1223.bin",
+   "url": "cameras/v1/381/-1223.bin",
+   "bytes": 3224
+  },
+  {
+   "sd": "/cameras/v1/381/-1224.bin",
+   "url": "cameras/v1/381/-1224.bin",
+   "bytes": 56
+  },
+  {
+   "sd": "/cameras/v1/381/-1225.bin",
+   "url": "cameras/v1/381/-1225.bin",
+   "bytes": 56
+  },
+  {
+   "sd": "/cameras/v1/381/-1226.bin",
+   "url": "cameras/v1/381/-1226.bin",
+   "bytes": 56
+  },
+  {
+   "sd": "/drive/camera-health.bin",
+   "url": "drive/camera-health.bin",
+   "bytes": 5232
+  }
+ ]
+}

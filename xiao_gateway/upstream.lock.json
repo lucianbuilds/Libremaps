@@ -1,0 +1,10 @@
+{
+  "repository": "https://github.com/meshtastic/firmware",
+  "release": "v2.7.26.54e0d8d",
+  "commit": "54e0d8d0ab2ff56b3a9ce967e53f79e49af560fb",
+  "archive_sha256": "9e5e1876148f08edc62208cf93b195b9039c2bb7f845a004bbf5bba2bf83a9e8",
+  "target": "offlinemaps-xiao-gateway",
+  "base_target": "seeed-xiao-s3",
+  "main_mcu_project": "../arduino/OfflineMapNavigator",
+  "main_mcu_must_not_be_flashed_by_this_project": true
+}

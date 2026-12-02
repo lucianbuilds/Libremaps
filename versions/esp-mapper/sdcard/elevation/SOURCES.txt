@@ -1,0 +1,14 @@
+Offline Map Navigator elevation grids
+
+N37W123.hgt and N37W122.hgt cover the supplied Oakland map region.
+Source: ArduPilot SRTM3 North America terrain mirror, retrieved 2026-10-04.
+https://terrain.ardupilot.org/SRTM3/North_America/N37W123.hgt.zip
+https://terrain.ardupilot.org/SRTM3/North_America/N37W122.hgt.zip
+
+Uncompressed 1201 x 1201 signed big-endian height grids, 3 arc-second spacing.
+The app reads terrain elevation from SD; this is not a live weather dataset.
+These grids do not themselves contain contour lines or hazard classifications.
+20 m interpolated contours have now been derived with tools/hgt_to_contours.py
+and included in the supplied map packs. Source input is
+examples/oakland-contours.geojson. SRTM3's 3 arc-second (~90 m) spatial sampling
+cannot resolve small terrain hazards; contour interval is not survey accuracy.

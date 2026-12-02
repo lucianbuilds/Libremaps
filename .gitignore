@@ -1,0 +1,9 @@
+__pycache__/
+build/
+release/
+build-temp/
+*.tmp.wav
+data/search/places.csv
+xiao_gateway/.build/
+# Nested git metadata kept locally; never part of this repository.
+versions/flockmapper-original-git/

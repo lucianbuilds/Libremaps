@@ -1,0 +1,102 @@
+diff --git a/src/gps/GPS.cpp b/src/gps/GPS.cpp
+--- a/src/gps/GPS.cpp
++++ b/src/gps/GPS.cpp
+@@ -5,6 +5,9 @@
+ #if !MESHTASTIC_EXCLUDE_GPS
+ #include "Default.h"
+ #include "GPS.h"
++#ifdef OFFLINEMAPS_XIAO_GATEWAY
++#include "OfflineMapsGateway.h"
++#endif
+ #include "GpioLogic.h"
+ #include "NodeDB.h"
+ #include "PowerMon.h"
+@@ -1081,6 +1084,9 @@ void GPS::publishUpdate()
+         // Notify any status instances that are observing us
+         const meshtastic::GPSStatus status = meshtastic::GPSStatus(hasValidLocation, isConnected(), isPowerSaving(), p);
+         newStatus.notifyObservers(&status);
++#ifdef OFFLINEMAPS_XIAO_GATEWAY
++#include "OfflineMapsGatewayGps.inc"
++#endif
+         if (config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED) {
+             positionModule->handleNewPosition();
+         }
+diff --git a/src/modules/SerialModule.cpp b/src/modules/SerialModule.cpp
+--- a/src/modules/SerialModule.cpp
++++ b/src/modules/SerialModule.cpp
+@@ -1,4 +1,7 @@
+ #include "SerialModule.h"
++#ifdef OFFLINEMAPS_XIAO_GATEWAY
++#include "OfflineMapsGateway.h"
++#endif
+ #include "GeoCoord.h"
+ #include "MeshService.h"
+ #include "NMEAWPL.h"
+@@ -61,6 +64,9 @@
+ #define SERIAL_CONNECTION_TIMEOUT (15 * 60) * 1000UL
+ 
+ SerialModule *serialModule;
++#ifdef OFFLINEMAPS_XIAO_GATEWAY
++#include "OfflineMapsGatewaySerial.inc"
++#endif
+ SerialModuleRadio *serialModuleRadio;
+ 
+ #ifndef SERIAL_PRINT_PORT
+@@ -236,7 +242,11 @@ int32_t SerialModule::runOnce()
+             }
+         } else {
+             if (moduleConfig.serial.mode == meshtastic_ModuleConfig_SerialConfig_Serial_Mode_PROTO) {
+-                return runOncePart();
++                const int32_t next=runOncePart();
++#ifdef OFFLINEMAPS_XIAO_GATEWAY
++                sendOfflineMapsGps();
++#endif
++                return next;
+             } else if ((moduleConfig.serial.mode == meshtastic_ModuleConfig_SerialConfig_Serial_Mode_NMEA) && HAS_GPS) {
+                 // in NMEA mode send out GGA every 2 seconds, Don't read from Port
+                 if (!Throttle::isWithinTimespanMs(lastNmeaTime, 2000)) {
+diff --git a/src/modules/SerialModule.h b/src/modules/SerialModule.h
+--- a/src/modules/SerialModule.h
++++ b/src/modules/SerialModule.h
+@@ -29,6 +29,9 @@ class SerialModule : public StreamAPI, private concurrency::OSThread
+     virtual bool checkIsConnected() override;
+ 
+   private:
++#ifdef OFFLINEMAPS_XIAO_GATEWAY
++    void sendOfflineMapsGps();
++#endif
+     uint32_t getBaudRate();
+     void sendTelemetry(meshtastic_Telemetry m);
+     void processWXSerial();
+diff --git a/variants/esp32s3/seeed_xiao_s3/variant.h b/variants/esp32s3/seeed_xiao_s3/variant.h
+--- a/variants/esp32s3/seeed_xiao_s3/variant.h
++++ b/variants/esp32s3/seeed_xiao_s3/variant.h
+@@ -53,7 +53,9 @@
+ #define GPS_THREAD_INTERVAL 50
+ #define PIN_SERIAL1_RX PIN_GPS_TX
+ #define PIN_SERIAL1_TX PIN_GPS_RX
++#ifndef OFFLINEMAPS_XIAO_GATEWAY
+ #define PIN_GPS_STANDBY 1
++#endif
+ #endif
+ 
+ // XIAO S3 Expansion board  has 1.3 inch OLED Screen
+diff --git a/bin/readprops.py b/bin/readprops.py
+--- a/bin/readprops.py
++++ b/bin/readprops.py
+@@ -21,6 +21,15 @@
+         deb="unset",
+     )
+ 
++    # Source ZIP builds must not borrow the enclosing touchscreen repo's SHA.
++    gateway_commit = os.getenv("OFFLINEMAPS_XIAO_GATEWAY_COMMIT", "")
++    if len(gateway_commit) == 40 and all(c in "0123456789abcdef" for c in gateway_commit):
++        suffix = gateway_commit[:7] + "-g1"
++        verObj["long"] = "{}.{}".format(verObj["short"], suffix)
++        if len(verObj["long"]) > 17:
++            raise ValueError("Gateway version exceeds DeviceMetadata's 17-character limit")
++        verObj["deb"] = "{}.{}~{}{}".format(verObj["short"], run_number, build_location, suffix)
++        return verObj
+     # Try to find current build SHA if if the workspace is clean.  This could fail if git is not installed
+     try:
+         # Pin abbreviation length to keep local builds and CI matching (avoid auto-shortening)

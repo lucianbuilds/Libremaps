@@ -1,0 +1,53 @@
+# Third-party notices
+
+The separate `xiao_gateway` project patches GPL-3.0 Meshtastic firmware; its
+upstream pin, source reconstruction, notices and full license are retained in
+that folder. It is not part of the touchscreen Arduino build. See
+[XIAO notices](xiao_gateway/THIRD_PARTY_NOTICES.md).
+
+The ES8311 clock/power register setup in `VoicePlayer.cpp` was checked/adapted
+against Espressif's ES8311 codec driver, Copyright 2023 Espressif Systems
+(Shanghai) CO LTD, under Apache License 2.0:
+https://github.com/espressif/esp-adf/blob/release/v2.x/components/esp_codec_dev/device/es8311/es8311.c
+The playback/WAV/task implementation is separate project code. The upstream
+license text is retained in `tools/licenses/Apache-2.0.txt`.
+
+OpenStreetMap-derived routing packs use data © OpenStreetMap contributors,
+licensed under the Open Data Commons Open Database License (ODbL) 1.0:
+https://www.openstreetmap.org/copyright
+Generated reports retain this attribution. The Windows-generated English voice
+prompts are local speech synthesis output, not clips copied from a navigation
+product or proprietary voice pack.
+
+The ES3C35P register initialization values in
+`arduino/OfflineMapNavigator/ST77922_Init.h` are adapted from the ES3C35P board
+implementation in https://github.com/78/xiaozhi-esp32 (accessed 2026-10-14).
+Touch register definitions were checked against the same board implementation.
+The native QSPI transport is independently implemented using ESP-IDF's SPI API.
+
+MIT License
+
+Copyright (c) 2025 Shenzhen Xinzhi Future Technology Co., Ltd.
+Copyright (c) 2025 Project Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+LovyanGFX is a separately installed graphics dependency, under its upstream
+FreeBSD license: https://github.com/lovyan03/LovyanGFX/blob/master/license.txt.
+Other installed Arduino libraries retain their respective upstream licenses.

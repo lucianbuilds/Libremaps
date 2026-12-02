@@ -1,0 +1,10 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {"type":"Feature","properties":{"name":"Demo Parkway","highway":"primary"},"geometry":{"type":"LineString","coordinates":[[-122.281,37.800],[-122.273,37.803],[-122.266,37.805]]}},
+    {"type":"Feature","properties":{"name":"Cedar Trail","highway":"path"},"geometry":{"type":"LineString","coordinates":[[-122.279,37.798],[-122.274,37.804],[-122.269,37.808]]}},
+    {"type":"Feature","properties":{"name":"Blue Lake","natural":"water"},"geometry":{"type":"Polygon","coordinates":[[[-122.278,37.802],[-122.275,37.802],[-122.274,37.804],[-122.278,37.804],[-122.278,37.802]]]}},
+    {"type":"Feature","properties":{"name":"Demo Summit","natural":"peak","ele":"320"},"geometry":{"type":"Point","coordinates":[-122.270,37.807]}}
+  ]
+}
+

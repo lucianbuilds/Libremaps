@@ -1,0 +1,29 @@
+{
+  "profile": "driving",
+  "nodes": 39929,
+  "directed_edges": 71173,
+  "forbidden_turns": 56493,
+  "conservatively_closed_ways": 129,
+  "incomplete_ways": 0,
+  "file_bytes": 2241877,
+  "search_memory_bytes": 3380629,
+  "peak_memory_bytes": 3648898,
+  "route_geometry_reserve_bytes": 268269,
+  "routing_memory_limit_bytes": 6291456,
+  "graph_bounds": {
+    "min_lat_e6": 37760736,
+    "max_lat_e6": 37846901,
+    "min_lon_e6": -122308318,
+    "max_lon_e6": -122216519
+  },
+  "attribution": "\u00a9 OpenStreetMap contributors; ODbL 1.0",
+  "limitations": "Shortest-distance passenger-car / walking routes; no live closures, traffic, speed advice or lane guidance. Conditional, via-way and unsupported restrictions close affected approach ways. Driving also prohibits immediate U-turns, even at dead ends.",
+  "source": {
+    "file_name": "oakland-routing-get.osm",
+    "file_bytes": 14759388,
+    "sha256": "ae19e47caba26a76e29dbbfa7ba676376a9c25e5db8edd5998c22e08d4990fc7",
+    "osm_version": "0.6",
+    "generator": "Overpass API 0.7.62.11 87bfad18",
+    "osm_base": "2026-07-24T11:04:51Z"
+  }
+}
