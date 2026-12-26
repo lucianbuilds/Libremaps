@@ -9,7 +9,7 @@ inline bool allowed(int pin,bool output){
      !( !output&&(pin==34||pin==35||pin==36||pin==39)))return false;
 #endif
   return pin!=CONFIG_COMPASS_SDA_PIN&&pin!=CONFIG_COMPASS_SCL_PIN&&
-    pin!=CONFIG_LOCATE_BUTTON_PIN&&pin!=CONFIG_BACK_BUTTON_PIN&&
+    pin!=CONFIG_LOCATE_BUTTON_PIN&&pin!=CONFIG_BACK_BUTTON_PIN&&pin!=CONFIG_HOME_BUTTON_PIN&&
     pin!=CONFIG_USB_POWER_DETECT_PIN&&pin!=CONFIG_CHARGE_DETECT_PIN&&pin!=CONFIG_BATTERY_ADC_PIN;
 }
 inline bool pair(int rx,int tx){return allowed(rx,false)&&(tx==-1||allowed(tx,true))&&rx!=tx;}

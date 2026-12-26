@@ -138,20 +138,63 @@ bool MapStore::parseIndexLine(char *line, Tile &tile) const {
   return true;
 }
 
-bool MapStore::selectFor(const GeoPoint &position) {
-  if (!validPoint(position)) { current_ = Tile{}; return false; }
-  if (current_.valid && contains(position, current_.minLatE6, current_.minLonE6,
-                                 current_.maxLatE6, current_.maxLonE6)) return true;
-  // A failed selection must not leave the previous area's name/coverage live.
-  current_ = Tile{};
+bool MapStore::loadRows() {
+  if (!cache_.enabled()) return false;
+  if (rowsValid_ && rowsGeneration_ == cache_.generation()) return true;
+  rowsValid_ = false; rowCount_ = 0;
+  CachedMapReader index(cache_,CONFIG_MAP_INDEX);
+  if (!index) return false;
+  uint32_t capacity = 0;
+  free(rows_); rows_ = nullptr;
+  char line[128];
+  while (index.available()) {
+    if (!readIndexLine(index, line, sizeof(line))) continue;
+    Tile tile;
+    if (!parseIndexLine(line, tile)) continue;
+    if (rowCount_ == capacity) {
+      const uint32_t wanted = capacity ? capacity * 2 : 256;
+#if defined(ARDUINO_ARCH_ESP32)
+      auto *grown = (Tile *)heap_caps_realloc(rows_, wanted * sizeof(Tile), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+      auto *grown = (Tile *)realloc(rows_, wanted * sizeof(Tile));
+#endif
+      if (!grown) { free(rows_); rows_ = nullptr; rowCount_ = 0; return false; }
+      rows_ = grown; capacity = wanted;
+    }
+    rows_[rowCount_++] = tile;
+  }
+  if (!index) return false;  // the card failed part way: do not keep half an index
+  rowsGeneration_ = cache_.generation();
+  rowsValid_ = true;
+  return true;
+}
+
+// Calls visit(tile) for every index row until it returns false. False means the
+// index could not be read to the end.
+template<class Visit> bool MapStore::forEachTile(Visit visit) {
+  if (loadRows()) {
+    for (uint32_t i = 0; i < rowCount_; ++i) if (!visit(rows_[i])) break;
+    return true;
+  }
   CachedMapReader index(cache_,CONFIG_MAP_INDEX);
   if (!index) return false;
   char line[128];
   while (index.available()) {
     if (!readIndexLine(index, line, sizeof(line))) continue;
     Tile tile;
-    if (!parseIndexLine(line, tile) ||
-        !contains(position, tile.minLatE6, tile.minLonE6, tile.maxLatE6, tile.maxLonE6)) continue;
+    if (parseIndexLine(line, tile) && !visit(tile)) break;
+  }
+  return bool(index);
+}
+
+bool MapStore::selectFor(const GeoPoint &position) {
+  if (!validPoint(position)) { current_ = Tile{}; return false; }
+  if (current_.valid && contains(position, current_.minLatE6, current_.minLonE6,
+                                 current_.maxLatE6, current_.maxLonE6)) return true;
+  // A failed selection must not leave the previous area's name/coverage live.
+  current_ = Tile{};
+  forEachTile([&](const Tile &tile) {
+    if (!contains(position, tile.minLatE6, tile.minLonE6, tile.maxLatE6, tile.maxLonE6)) return true;
     char path[96];
     snprintf(path, sizeof(path), "%s/%s", CONFIG_MAPS_DIR, tile.fileName);
     CachedMapReader pack(cache_,path);
@@ -160,11 +203,10 @@ bool MapStore::selectFor(const GeoPoint &position) {
         header.minLatE6 == tile.minLatE6 && header.minLonE6 == tile.minLonE6 &&
         header.maxLatE6 == tile.maxLatE6 && header.maxLonE6 == tile.maxLonE6;
     pack.close();
-    if (!headerValid) continue;
+    if (!headerValid) return true;
     current_ = tile;
-    break;
-  }
-  index.close();
+    return false;
+  });
   return current_.valid;
 }
 
@@ -356,7 +398,7 @@ bool MapStore::visitTile(const Tile &tile, const ViewBounds &bounds,
       if (inRing) { valid = false; break; }
       inFeature = false;
     }
-    if (frameDeadline && millis() > frameDeadline) {
+    if (frameOver()) {
       truncated_ = true;
       stopped = true;
       break;
@@ -384,30 +426,23 @@ bool MapStore::visitVisible(const MapView &view, const LayerSettings &layers,
                             uint8_t activeZoom, uint8_t quality, bool overview) {
   if (!visitor || !validPoint(view.center) || !isfinite(view.metersPerPixel) ||
       view.metersPerPixel <= 0 || !screenWidth || !screenHeight) return false;
-  CachedMapReader index(cache_,CONFIG_MAP_INDEX);
-  if (!index) return false;
   const ViewBounds bounds = viewportBounds(view, screenWidth, screenHeight);
   bool found = false, valid = true, stopped = false;
   truncated_ = false;
-  char line[128];
-  // Stream every overlapping clipped tile once. No separate current-tile pass:
+  // Visit every overlapping clipped tile once. No separate current-tile pass:
   // viewports near a seam need neighboring tiles even before the GPS crosses it.
-  while (index.available()) {
-    if (!readIndexLine(index, line, sizeof(line))) continue;
-    Tile tile;
-    if (!parseIndexLine(line, tile) ||
-        !intersects(tile.minLatE6, tile.minLonE6, tile.maxLatE6, tile.maxLonE6,
-                    bounds.minLatE6, bounds.minLonE6, bounds.maxLatE6, bounds.maxLonE6)) continue;
-    if (frameDeadline && millis() > frameDeadline) {
+  const bool indexRead = forEachTile([&](const Tile &tile) {
+    if (!intersects(tile.minLatE6, tile.minLonE6, tile.maxLatE6, tile.maxLonE6,
+                    bounds.minLatE6, bounds.minLonE6, bounds.maxLatE6, bounds.maxLonE6)) return true;
+    if (frameOver()) {
       truncated_ = true;
-      break;
+      return false;
     }
     found = true;
     valid = visitTile(tile, bounds, layers, visitor, context, activeZoom, quality, overview, stopped) && valid;
-    if (stopped) break;
-  }
-  valid=valid&&bool(index);
-  index.close();
+    return !stopped;
+  });
+  valid = valid && indexRead;
   return found && valid;
 }
 
@@ -415,14 +450,11 @@ void MapStore::prefetchNearby(){
   if(!current_.valid||!cache_.enabled())return;
   const int32_t latPad=(current_.maxLatE6-current_.minLatE6)/2;
   const int32_t lonPad=(current_.maxLonE6-current_.minLonE6)/2;
-  CachedMapReader index(cache_,CONFIG_MAP_INDEX);if(!index)return;
-  char line[128];
-  while(index.available()){
-    if(!readIndexLine(index,line,sizeof(line)))continue;
-    Tile tile;if(!parseIndexLine(line,tile)||!intersects(tile.minLatE6,tile.minLonE6,tile.maxLatE6,tile.maxLonE6,
-        current_.minLatE6-latPad,current_.minLonE6-lonPad,current_.maxLatE6+latPad,current_.maxLonE6+lonPad))continue;
+  forEachTile([&](const Tile &tile){
+    if(!intersects(tile.minLatE6,tile.minLonE6,tile.maxLatE6,tile.maxLonE6,
+        current_.minLatE6-latPad,current_.minLonE6-lonPad,current_.maxLatE6+latPad,current_.maxLonE6+lonPad))return true;
     char path[96];snprintf(path,sizeof(path),"%s/%s",CONFIG_MAPS_DIR,tile.fileName);
-    if(cache_.contains(path))continue;
-    const auto lease=cache_.acquire(path,false);cache_.release(lease.slot);return;
-  }
+    if(cache_.contains(path))return true;
+    const auto lease=cache_.acquire(path,false);cache_.release(lease.slot);return false;
+  });
 }

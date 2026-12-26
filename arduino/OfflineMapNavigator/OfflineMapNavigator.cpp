@@ -14,6 +14,14 @@
 #include "NetCheck.h"
 #include "SerialDebug.h"
 #include "WeatherSync.h"
+#include "WeatherData.h"
+#include "WeatherCities.h"
+#include "MathEval.h"
+#include "ChatClient.h"
+#include "ChatStore.h"
+#include "CameraSync.h"
+#include "OnlineSearch.h"
+#include "MapDownload.h"
 #include <esp_wifi.h>
 #include <esp_bt.h>
 #include <TinyGPSPlus.h>
@@ -38,6 +46,9 @@
 #include "ScanlineFill.h"
 #include "MapInteraction.h"
 #include "BackgroundService.h"
+#include "Perf.h"
+#include "TouchSampler.h"
+#include "Busy.h"
 #include "CapacitiveTouch.h"
 #if CONFIG_BOARD_PROFILE == 1
 #include "S3CapacitiveTouch.h"
@@ -53,18 +64,24 @@
 #include "VoicePlayer.h"
 #include "CameraAlerts.h"
 #include "DrivingDashboard.h"
-#include "MeshtasticClient.h"
-#include "MeshStore.h"
+#include "MeshLink.h"
+#include "AppIcons.h"
 
 namespace {
 uint16_t C_BG = 0xEF7D, C_CARD = 0xFFFF, C_TEXT = 0x18E3, C_MUTED = 0x7BEF;
 uint16_t C_BLUE = 0x1D7F, C_WATER = 0x9E7F, C_PARK = 0xAF37, C_ROAD = 0xFFFF;
 uint16_t C_MAJOR_ROAD = 0xFD20, C_TRAIL = 0xAD55, C_RIVER = 0x5DDF;
 uint16_t C_BOUNDARY = 0xBDF7, C_CONTOUR = 0xD69A, C_ALERT = 0xD000, C_GOOD = 0x0480;
+// Rounds to the nearest colour the display has; cutting off instead turns the light greys pink.
+constexpr uint16_t rgbNearest(uint8_t r,uint8_t g,uint8_t b){return ((r*31+127)/255)<<11|((g*63+127)/255)<<5|(b*31+127)/255;}
+uint16_t C_LINE = 0xDEFC;     // thin borders and separators
+uint16_t C_NEUTRAL = 0xE75D;  // neutral controls
+uint16_t C_ACCENT = 0xF4A0;   // amber marks: favorites, home, the backtrack line
+uint16_t C_LAND = 0xF79C;     // the map's ground colour
 
-enum class Page : uint8_t { Home, Other, AppsSettings, AppSettings, WaypointActions, Driving, DriveTools, DriveTool, SystemSettings, Navigate, Radio, RadioInbox, RadioMessage, RadioNodes, RadioNode, RadioSettings, RadioChannels, RadioConfirm, RadioConnect, Map, Settings, Layers, Options, GpsSettings, NumberPad, HealthDetails, Device, Legend, Search, Bookmarks, Waypoints, Mark,
-                          Coordinates, Elevation, Compass, Emergency, Health, Daylight, Editor, Setup, Wifi, GeneralSettings, PowerSettings, WifiNetwork, PhoneHotspot };
-enum class EditTarget : uint8_t { Waypoint, Bookmark, Weather, Search, MeshMessage, DriveFence, RenameWaypoint, WifiPassword };
+enum class Page : uint8_t { Home, AppsSettings, AppSettings, WaypointActions, Driving, DriveTools, DriveTool, SystemSettings, Navigate, MeshHome, MeshThread, MeshNodes, MeshNode, MeshChannels, MeshDirect, MeshChannel, MeshChannelEdit, MeshShare, MeshSettings, MeshPick, MeshSetup, MeshQuick, MeshConfirm, Map, Settings, Layers, Options, GpsSettings, NumberPad, HealthDetails, Device, Legend, Search, Bookmarks, Waypoints, Mark,
+                          Coordinates, Elevation, Compass, Emergency, Health, Daylight, Editor, Setup, Wifi, GeneralSettings, PowerSettings, WifiNetwork, PhoneHotspot, Weather, WeatherCity, WeatherAdd, CameraData, OnlineResults, Chat, ChatSetup, ChatHome, ChatActions, Calc, Graph, ChatMath, Workout, HomeSettings, HomeArrange, Autostart, HelpHome, HelpTopic, Trails, TrailView, TrailEdit, MapDownload, Bike };
+enum class EditTarget : uint8_t { Waypoint, Bookmark, Weather, Search, Mesh, DriveFence, RenameWaypoint, WifiPassword, WeatherCity, Chat, ChatUrl, ChatModel, ChatKey, ChatRename, TrailRename, TrailSearch, TrailFolderNew, MapSearch, BikeSearch };
 using GpsProtocol=GpsStream::Protocol;
 using Bookmark = NavigationData::MapBookmark;
 
@@ -77,17 +94,9 @@ S3CapacitiveTouch capacitiveTouch(touchWire);
 CapacitiveTouch capacitiveTouch(touchWire);
 #endif
 HardwareSerial gpsPort(2);
-HardwareSerial meshPort(1);
-MeshtasticClient meshClient;
-MeshStore meshStore(SD);
-int8_t meshRxPin=CONFIG_MESH_RX_PIN,meshTxPin=CONFIG_MESH_TX_PIN;
-uint32_t meshBaud=CONFIG_MESH_BAUD;
-bool meshPortOpen=false,meshSaveHistory=false,meshHistoryLoaded=false,meshHistoryFailed=false,editingMeshPin=false;
-uint8_t meshChannel=0;
-uint32_t meshRecipient=MeshtasticClient::Broadcast,meshSelectedMessage=0,meshSelectedNode=0;
-uint32_t meshMessageRows[MeshtasticClient::MaxMessages]{},meshNodeRows[MeshtasticClient::MaxNodes]{};
-char meshDraft[MeshtasticClient::MaxPayload+1]{};
-Page meshChannelReturn=Page::RadioConfirm,meshConfirmReturn=Page::Radio;
+HardwareSerial meshPort(1);   // radio UART; opened only by the Meshtastic app
+bool meshPortOpen=false;
+mesh::Client meshLink;
 TinyGPSPlus gps;
 UbxReceiver ubxReceiver;
 GpsStream gpsStream(gps,ubxReceiver);
@@ -95,7 +104,6 @@ GpsBaudScanner gpsBaudScanner;
 GpsConfigurator gpsConfigurator;
 int8_t gpsRxPin=CONFIG_GPS_RX_PIN,gpsTxPin=CONFIG_GPS_TX_PIN;
 bool gpsAutoBaud=CONFIG_GPS_AUTO_DETECT,gpsCommands=false;
-bool gpsViaGateway=CONFIG_GPS_SOURCE_GATEWAY&&CONFIG_MESH_EXTERNAL_NODE_ENABLED;
 uint32_t gpsPreferredBaud=CONFIG_GPS_BAUD,gpsReceiverBaud=CONFIG_GPS_BAUD;
 uint8_t gpsRequestedHz=1,gpsGnss=0,gpsPower=0;
 bool editingGpsTx=false;
@@ -114,7 +122,7 @@ CameraAlerts cameraAlerts;
 bool cameraWarnings=true,cameraSound=true,cameraAudio=false;
 DrivingTrip drivingTrip;
 uint8_t drivingScreen=0;
-uint32_t tripResetUntil=0;
+
 Drive::DashboardConfig driveDashboard;
 Drive::Profiles driveProfiles;
 Drive::Journal driveJournal;
@@ -127,16 +135,16 @@ Drive::Timeline driveTimeline;
 CameraAlerts replayCameras;
 bool directionAware=true,speedAssistant=true;
 uint8_t driveManualTheme=0,driveTool=0,driveToolOffset=0,driveSelected=0;
-uint32_t driveDeleteUntil=0;
+
 GeoPoint driveFencePoint{};
 char driveReminder[64]{};
 bool driveReminderPending=false,driveSpeedPending=false;
-bool showMapsStatusBar=true,showWaypointLabels=true,favoritesFirst=true,uiStarted=false;
+bool showMapsStatusBar=true,showWaypointLabels=true,favoritesFirst=true,uiStarted=false,trailsHideRoads=false;
 bool wifiEnabled=false; // Future connectivity UI must explicitly enable this.
 uint8_t appSettingsIndex=0,waypointSelected=0;
 bool waypointMoving=false,waypointDragging=false;
 GeoPoint waypointMovePoint{};
-uint32_t waypointDeleteUntil=0,gpsByteAt=0,gpsMessageAt=0;
+uint32_t gpsByteAt=0,gpsMessageAt=0;
 bool gpsByteSeen=false,gpsMessageSeen=false;
 OfflineRouter::Fix roadFix;
 NavigationSession::Mode pendingNavMode=NavigationSession::Mode::Driving;
@@ -168,23 +176,41 @@ bool gpsHasFix = false;
 bool following = true;
 bool touchWasDown = false;
 TouchGuard touchGuard;
+TouchSampler<decltype(capacitiveTouch)> touchSampler(capacitiveTouch);
+uint32_t pageShownAt=0;  // when the current page first appeared; earlier presses were meant for the old one
 DeviceTelemetry deviceTelemetry;
 UiOptions::Kind optionKind=UiOptions::Kind::Orientation;
 uint8_t optionOffset=0;
 uint64_t deviceSdTotal=0,deviceSdUsed=0;
 bool updateCheckRequested=false;  // set by the Device button; the check runs after the next redraw
-bool weatherRequested=false;      // set by the Wi-Fi page; the download runs after the next redraw
 uint32_t lastSearchDraw=0;
 bool searchChanged=false;
 bool sidebarOpen = false;
 bool imperialUnits = CONFIG_DEFAULT_IMPERIAL_UNITS;
 bool lowPowerMode = CONFIG_DEFAULT_LOW_POWER;
+bool workoutLowPower = false;  // Low power mode chosen for the workout that is running
+bool lowPowerActive() { return lowPowerMode || workoutLowPower; }
+uint8_t screenBrightness = 100;  // percent; set in the Bike app's settings
 bool gloveControls = CONFIG_DEFAULT_GLOVE_CONTROLS;
 bool clock24Hour = false;
 bool wifiAtBoot = false;
+bool minorAlerts = true;          // show non-serious pop-ups (such as "Waiting for a fresh GPS fix")
+bool scrollLists = true;         // lists scroll by dragging; off = Prev / Next buttons
+bool autostartOn = false;         // open an app by itself once the device has started
+uint8_t autostartApp = 0;         // 0 Maps, 1 Driving, 2 Weather, 3 Workout
+uint8_t autoAlertStyle = 0;       // Wi-Fi: how an automatic join is shown: 0 notice bar, 1 signal-bar animation
+char autoJoinSsid[33] = {0};      // network of the alert being shown
+uint32_t autoJoinAlertAt = 0;     // when it started; 0 = none
+constexpr uint32_t kAutoAlertMs = 2600;
 bool lowDataMode = false;  // stored now; features that use the network will honour it
 bool autoZone = true;             // General: UTC offset follows the position when online
 bool autoZoneDone = false;        // the offset was looked up since Wi-Fi last joined
+constexpr uint8_t kAppIds = 17;   // rows of kHomeAppTable
+constexpr uint8_t kHomeApps = CONFIG_BOARD_PROFILE == 1 ? 12 : 11;  // apps shown on Home; Bike needs this board, others live in Settings
+bool homeAnimate = true;          // General > Home screen > Swipe animation
+uint8_t homeOrder[kHomeApps] = {};
+uint8_t homePageIndex = 0;        // current page of the home screen
+void loadHomeOrder();
 bool smallStatusIcons = false;  // General → Small status icons: the 20x12 satellite instead of the large one
 uint8_t sdBusBits = 0;
 bool routeLoaded = false;
@@ -240,26 +266,7 @@ struct MapGesture {
 } mapGesture;
 uint32_t lastMapTap = 0;
 uint16_t lastMapTapX = 0, lastMapTapY = 0;
-uint8_t editorKeyboardPage = 0;  // glove mode: 18-key page within the layer
-uint8_t keyboardLayer = 0;       // 0 uppercase, 1 lowercase, 2 symbols
-// Glove mode keys for each layer, 18 per page (three pages each).
-const char *gloveKeys(uint8_t layer){
-  static const char *keys[]={"1234567890QWERTYUIOPASDFGHJKLZXCVBNM.-/","1234567890qwertyuiopasdfghjklzxcvbnm.-/","1234567890!@#$%^&*()-_=+[]{};:'\",.<>/?\\|`~"};
-  return keys[layer];
-}
-// Standard mode rows for each layer.
-const char *const *keyboardRows(uint8_t layer){
-  static const char *rows[3][4]={{"1234567890","QWERTYUIOP","ASDFGHJKL","ZXCVBNM"},
-                                 {"1234567890","qwertyuiop","asdfghjkl","zxcvbnm"},
-                                 {"1234567890","!@#$%^&*()","-_=+[]{};:","'\",.<>/?\\|`~"}};
-  return rows[layer];
-}
-const char *keyboardLayerName(){static const char *names[]={"ABC","abc","#+="};return names[keyboardLayer];}
-// Layer key: standard mode steps through the layers; glove mode steps through its pages, then the layers.
-void advanceKeyboardLayer(){
-  if(gloveControls&&++editorKeyboardPage<3)return;
-  editorKeyboardPage=0;keyboardLayer=(keyboardLayer+1)%3;
-}
+uint8_t keyboardLayout = 0;  // 0 QWERTY, 1 QWERTZ, 2 AZERTY
 
 struct MapLabel { int16_t x, y, width; char text[48]; };
 struct RenderContext {
@@ -271,6 +278,7 @@ struct RenderContext {
   float polygonLeft=0,polygonRight=0,polygonTop=0,polygonBottom=0;
 };
 float distanceMeters(const GeoPoint &a, const GeoPoint &b);
+namespace trails{bool isRecording();float recordedMeters();void toggleRecording();void drawRecordPill();bool recordPillTap(int x,int y);void recordPoll();}
 void roundedButton(int16_t x,int16_t y,int16_t w,int16_t h,const char *label,uint16_t fill=C_CARD);
 void drawWaypointMove();
 void drawFittedText(const char *text,int16_t x,int16_t y,int16_t width,uint8_t font=2){
@@ -287,10 +295,9 @@ int16_t screenWidth() { return tft.width(); }
 int16_t screenHeight() { return tft.height(); }
 bool isPortrait() { return screenHeight() > screenWidth(); }
 ReceiverStatus::State gpsConnection(){
-  if(gpsViaGateway){const bool recent=meshPortOpen&&meshClient.gatewayGps().recentReport(millis());return ReceiverStatus::classify(millis(),recent,millis(),recent,millis(),gpsHasFix,gpsPositionRejected);}
   return ReceiverStatus::classify(millis(),gpsByteSeen,gpsByteAt,gpsMessageSeen,gpsMessageAt,gpsHasFix,gpsPositionRejected);
 }
-int statusBarHeight(){return uiStarted&&(page!=Page::Map||showMapsStatusBar)?24:0;}
+int statusBarHeight(){return uiStarted&&page!=Page::Bike&&(page!=Page::Map||showMapsStatusBar)?24:0;}
 // Minutes since local midnight, shown in the chosen clock format.
 void formatLocalClock(int minutesOfDay,char *text,size_t size) {
   const int hour=minutesOfDay/60,minute=minutesOfDay%60;
@@ -349,6 +356,39 @@ void drawWifiIcon(int16_t x,int16_t y,uint8_t level,uint16_t color){
     }
   }
 }
+int16_t noticeTop();int16_t drawBar(const char *text,int16_t y,uint16_t ink);
+uint32_t autoAlertDuration(){return autoAlertStyle?2600UL:3500UL;}
+// "Auto connected to <network>": a bar across the top, or a large Wi-Fi symbol whose arcs light up
+// one after another from the top arc down to the dot. Drawn over any page; see Wi-Fi settings.
+void drawAutoJoinAlert(){
+  if(!autoJoinAlertAt)return;
+  const uint32_t age=millis()-autoJoinAlertAt;
+  if(age>=autoAlertDuration())return;
+  const int16_t W=screenWidth();
+  char name[40];snprintf(name,sizeof(name),"%.30s",autoJoinSsid);
+  if(autoAlertStyle==0){
+    char text[72];snprintf(text,sizeof(text),"Auto connected to %s",name);
+    drawBar(text,noticeTop(),C_GOOD);
+    return;
+  }
+  const int16_t pw=190,ph=118,px=W/2-pw/2,py=44;
+  tft.fillRoundRect(px,py,pw,ph,12,C_LINE);tft.fillRoundRect(px+1,py+1,pw-2,ph-2,11,C_CARD);
+  const uint32_t phase=age/220;  // 0: dim, 1: top arc, 2: middle arc, 3: bottom arc, 4: dot
+  const int16_t cx=W/2,cy=py+78;
+  const uint8_t radius[3]={42,28,14};
+  for(uint8_t arc=0;arc<3;++arc){
+    const uint16_t c=phase>=1+arc?C_GOOD:C_MUTED;
+    for(int deg=-45;deg<=45;deg+=3){
+      const float rad=deg*0.017453292519943295f;
+      tft.fillCircle(cx+lroundf(radius[arc]*sinf(rad)),cy-lroundf(radius[arc]*cosf(rad)),2,c);
+    }
+  }
+  tft.fillCircle(cx,cy,4,phase>=4?C_GOOD:C_MUTED);
+  tft.setTextColor(C_TEXT,C_CARD);tft.setTextDatum(TL_DATUM);
+  char text[48];snprintf(text,sizeof(text),"%s",name);
+  while(strlen(text)>4&&tft.textWidth(text,2)>pw-16)text[strlen(text)-1]=0;
+  tft.drawCentreString(text,cx,py+ph-24,2);
+}
 // Padlock: closed shackle when secured, shackle lifted for an open network.
 void drawLockIcon(int16_t x,int16_t y,bool secured,uint16_t color){
   tft.fillRoundRect(x,y+6,12,9,2,color);
@@ -368,6 +408,25 @@ void drawInfoIcon(int16_t x,int16_t y,uint16_t color){
   tft.fillCircle(x+9,y+5,1,color);
   tft.fillRect(x+8,y+8,2,6,color);
 }
+#include "MeshStyle.h"
+namespace meshui{uint8_t statusState();void drawStatusIcon(int x,int y);}
+// ---- top bar: busy spinner -------------------------------------------------------------
+volatile bool netJobBusy=false;  // a background network job is running (see netJobTask)
+uint8_t spinnerPhase=0;
+// True while something slow runs: a download, chat request, search, camera data, or Wi-Fi join.
+bool heavyNow(){
+  return Busy::active()||MapDl::running()||netJobBusy||WifiLink::state.connecting||CameraSync::busy()||OnlineSearch::pending||Chat::busy||Chat::pending;
+}
+// Eight dots in a ring with a bright head that moves round, drawn next to the clock.
+void drawBusySpinner(int cx,int cy){
+  const uint8_t head=spinnerPhase&7;
+  for(uint8_t i=0;i<8;++i){
+    const float a=(i*45-90)*0.017453292519943295f;
+    const uint8_t age=(head+8-i)&7;
+    const uint16_t c=age==0?C_TEXT:age<=2?C_BLUE:C_LINE;
+    tft.fillCircle(cx+lroundf(6*cosf(a)),cy+lroundf(6*sinf(a)),age==0?2:1,c);
+  }
+}
 void drawTopBar(){
   if(!statusBarHeight())return;const int saved=tft.contentOffset();tft.setContentOffset(0);
   tft.fillRect(0,0,screenWidth(),24,C_BG);tft.setTextSize(1);tft.setTextColor(C_TEXT,C_BG);
@@ -375,23 +434,29 @@ void drawTopBar(){
   if(gpsNavigation.utc(utc)){const int minutes=(utc.hour*60+utc.minute+utcOffsetMinutes+1440)%1440;formatLocalClock(minutes,time,sizeof(time));}
   // Without GPS, the clock set from the update server's Date header keeps the time.
   else if(NetCheck::clockValid){tm gmt{};time_t now=::time(nullptr);gmtime_r(&now,&gmt);const int minutes=(gmt.tm_hour*60+gmt.tm_min+utcOffsetMinutes+1440)%1440;formatLocalClock(minutes,time,sizeof(time));}
-  tft.drawString(time,8,6,1);const auto state=gpsConnection();const int x=(screenWidth()-168)/2;
-  tft.setTextColor(state==ReceiverStatus::State::Locked?C_TEXT:C_ALERT,C_BG);tft.drawString(ReceiverStatus::label(state),x,7,1);
+  tft.drawString(time,8,6,1);
+  if(heavyNow())drawBusySpinner(8+tft.textWidth(time,1)+14,12);
+  const auto state=gpsConnection();const int x=(screenWidth()-92)/2;
   const unsigned bars=ReceiverStatus::bars(state,gpsNavigation.satellites(),gpsNavigation.hdop());
-  // GPS: satellite glyph, with three bars for signal strength (4 receiver levels mapped to 3).
-  const uint16_t satColor=state==ReceiverStatus::State::Locked?C_TEXT:C_MUTED;
-  if(smallStatusIcons)drawSatelliteIcon(x+104,8,satColor);
-  else drawSatelliteIconLarge(x+100,2,satColor);
-  const unsigned gpsLevel=(bars*3+3)/4;
-  for(unsigned i=0;i<3;++i)tft.fillRoundRect(x+128+i*4,19-(i+1)*3,3,(i+1)*3,1,i<gpsLevel?C_GOOD:C_MUTED);
-  // Wi-Fi logo appears only while connected; its arcs show signal strength.
-  const unsigned wifi=WifiLink::bars();
+  // GPS: the satellite glyph is green with a fix and red without one. With no receiver
+  // talking to the board there is no glyph. Three bars show signal strength once locked.
+  if(state!=ReceiverStatus::State::Disconnected){
+    const uint16_t satColor=state==ReceiverStatus::State::Locked?C_GOOD:C_ALERT;
+    if(smallStatusIcons)drawSatelliteIcon(x+4,8,satColor);
+    else drawSatelliteIconLarge(x,2,satColor);
+    if(state==ReceiverStatus::State::Locked){
+      const unsigned gpsLevel=(bars*3+3)/4;
+      for(unsigned i=0;i<3;++i)tft.fillRoundRect(x+28+i*4,19-(i+1)*3,3,(i+1)*3,1,i<gpsLevel?C_GOOD:C_MUTED);
+    }
+  }
   // Wi-Fi logo whenever the radio is on; arcs fill with signal strength (none when not joined).
-  if(WifiLink::state.enabled)drawWifiIcon(x+156,6,wifi,wifi?C_GOOD:C_MUTED);
+  const unsigned wifi=WifiLink::bars();
+  if(WifiLink::state.enabled)drawWifiIcon(x+60,6,wifi,wifi?C_GOOD:C_MUTED);
+  meshui::drawStatusIcon(x+84,6);  // mesh radio: only while it is connected
   char battery[12];if(usbPowerPresent)snprintf(battery,sizeof(battery),"USB");else if(batteryPercent>=0)snprintf(battery,sizeof(battery),"%.0f%%",batteryPercent);else snprintf(battery,sizeof(battery),"--");
   tft.setTextColor(C_TEXT,C_BG);tft.drawRightString(battery,screenWidth()-36,7,1);
   const int bx=screenWidth()-29;tft.drawRoundRect(bx,6,20,12,2,C_TEXT);tft.fillRect(bx+21,10,2,5,C_TEXT);
-  if(batteryPercent>=0)tft.fillRect(bx+2,8,(int)(16*constrain(batteryPercent,0.0f,100.0f)/100),8,batteryPercent<=CONFIG_LOW_BATTERY_PERCENT?C_ALERT:C_GOOD);
+  if(batteryPercent>=0)tft.fillRect(bx+2,8,(int)(16*constrain(batteryPercent,0.0f,100.0f)/100),8,batteryPercent<=CONFIG_LOW_BATTERY_PERCENT?C_ALERT:lowPowerActive()?(theme==2?C_ACCENT:0xFE60):C_GOOD);  // yellow while saving power (Red theme stays red)
   tft.setContentOffset(saved);
 }
 void pollTopBar(){
@@ -400,9 +465,49 @@ void pollTopBar(){
   const auto state=gpsConnection();const unsigned bars=ReceiverStatus::bars(state,gpsNavigation.satellites(),gpsNavigation.hdop());
   const unsigned battery=batteryPercent>=0?(unsigned)roundf(batteryPercent):127;
   const uint32_t key=minute|(uint32_t(state)<<11)|(bars<<14)|(battery<<17)|(uint32_t(usbPowerPresent)<<25)|(uint32_t(WifiLink::bars())<<26);
-  if(key!=last){last=key;if(statusBarHeight())screenDirty=true;}
+  static uint8_t meshWas=0;const uint8_t meshNow=meshui::statusState();
+  if(key!=last||meshNow!=meshWas){last=key;meshWas=meshNow;if(statusBarHeight())screenDirty=true;}
+}
+// One spinner frame: repaint the top bar over the last drawn screen and show it. Rate limited,
+// and safe to call from long loops (Busy::tick) because it only draws the top bar.
+void busySpinnerFrame(){
+  static uint32_t last=0;
+  if(!uiStarted||millis()-last<110)return;
+  last=millis();++spinnerPhase;
+  if(!statusBarHeight())return;
+  drawTopBar();tft.present();
 }
 
+// Text colour that reads well on `fill`: white on the strong greens, blues and reds, dark on light fills.
+uint16_t inkOn(uint16_t fill){
+  if(fill==C_CARD||fill==C_BG||fill==C_NEUTRAL)return C_TEXT;
+  const int light=((fill>>11)*255/31)*3+(((fill>>5)&63)*255/63)*6+((fill&31)*255/31);  // out of 2550
+  if(theme==2)return light>420?0x0000:C_TEXT;
+  return light<1450?0xFFFF:0x0000;
+}
+// The standard surface: a white card with 10 px corners and a thin border.
+void homeZoneBlock(int x,int y,int w,int h);
+void cardBox(int16_t x,int16_t y,int16_t w,int16_t h,uint16_t fill,int16_t r=10){
+  homeZoneBlock(x,y,w,h);
+  tft.fillRoundRect(x,y,w,h,r,fill==C_CARD||fill==C_BG?C_LINE:fill);
+  if(fill==C_CARD||fill==C_BG)tft.fillRoundRect(x+1,y+1,w-2,h-2,r-1,fill);
+}
+// ---- the Home bar ----
+// The bar is 68 px wide, but the touch area around it is wider and taller. Each screen reports the bottom
+// edge of anything it draws in the middle, so the taller area never takes a tap meant for a button.
+constexpr int kHomeZoneHalf=95;
+int16_t homeZoneTop=0;
+void homeZoneBlock(int x,int y,int w,int h){
+  const int mid=tft.width()/2,H=tft.height();
+  if(x<mid+kHomeZoneHalf&&x+w>mid-kHomeZoneHalf&&y<H&&y+h>H-36)homeZoneTop=max<int>(homeZoneTop,min(y+h+1,H-14));
+}
+bool inHomeZone(int x,int y){return y>=homeZoneTop&&abs(x-tft.width()/2)<=kHomeZoneHalf;}
+
+// ---- Standard notice bar ----
+// Every short message uses this one bar. The text wraps to two lines, and a tap on the bar closes it.
+int16_t noticeTop(){return page==Page::Map?(gloveControls?92:76):52;}
+int16_t drawBar(const char *text,int16_t y,uint16_t ink);
+bool noticeShown(){return notice[0]&&(int32_t)(noticeUntil-millis())>0;}
 void showNotice(const char *text) {
   snprintf(notice, sizeof(notice), "%s", text);
   noticeUntil = millis() + 4000UL;
@@ -412,7 +517,7 @@ void showNotice(const char *text) {
 // ---- Modal alert dialog --------------------------------------------------
 // showAlert() opens a centered rectangle with a title, a message and up to
 // three buttons. A button runs its callback (nullptr is allowed) and closes the
-// dialog. With no buttons it shows a single "Done". The box is sized from the
+// dialog. With no buttons it shows a single "OK". The box is sized from the
 // live screen size, so it works in portrait and landscape. Taps outside the
 // buttons are ignored while the dialog is open.
 //
@@ -420,72 +525,27 @@ void showNotice(const char *text) {
 //   static void openCameraList() { ... }
 //   const AlertButton actions[] = {{"Open list", openCameraList}, {"Later", nullptr}};
 //   showAlert("Camera nearby", "Speed camera 300 m ahead.", actions, 2);
+enum AlertStyle : uint8_t { kAlertPlain, kAlertPrimary, kAlertDanger };  // grey, green, red button
 struct AlertButton {
   const char *label;
   void (*action)();
+  uint8_t style = kAlertPlain;
 };
 constexpr uint8_t kAlertMaxButtons = 3;
-constexpr uint8_t kAlertMessageLines = 3;
-constexpr size_t kAlertLineBytes = 96;  // holds a full message line; was 48 and cut text at 47 chars
-constexpr int16_t kAlertMaxWidth = 380;
+constexpr uint8_t kAlertMessageLines = 7;
+constexpr size_t kAlertLineBytes = 96;
+constexpr int16_t kAlertMaxWidth = 360, kAlertLineH = 18;
 struct AlertDialog {
   bool active = false;
-  char title[32] = {0};
-  char message[128] = {0};
+  char title[40] = {0};
+  char message[240] = {0};
   uint8_t count = 0;
-  char labels[kAlertMaxButtons][24] = {};
+  char labels[kAlertMaxButtons][28] = {};
   void (*actions[kAlertMaxButtons])() = {nullptr, nullptr, nullptr};
+  uint8_t styles[kAlertMaxButtons] = {};
 };
 AlertDialog alertDialog;
 
-struct AlertLayout {
-  int16_t x, y, w, h;
-  int16_t titleY, messageY, buttonY, buttonH;
-};
-AlertLayout alertLayout() {
-  AlertLayout l{};
-  const int16_t buttonH = gloveControls ? 56 : 42;
-  const int16_t lineH = 18;
-  l.w = min<int16_t>(screenWidth() - 24, kAlertMaxWidth);
-  l.h = 12 + 28 + kAlertMessageLines * lineH + 12 + buttonH + 12;
-  l.x = (screenWidth() - l.w) / 2;
-  l.y = max<int16_t>(8, (screenHeight() - l.h) / 2);
-  l.titleY = l.y + 12;
-  l.messageY = l.titleY + 28;
-  l.buttonH = buttonH;
-  l.buttonY = l.y + l.h - 12 - buttonH;
-  return l;
-}
-void alertButtonRect(const AlertLayout &l, uint8_t index, int16_t &x, int16_t &w) {
-  const int16_t gap = 8;
-  const int16_t count = alertDialog.count ? alertDialog.count : 1;
-  const int16_t inner = l.w - 24;
-  w = (inner - gap * (count - 1)) / count;
-  x = l.x + 12 + index * (w + gap);
-}
-void closeAlert() {
-  alertDialog.active = false;
-  screenDirty = true;
-  touchGuard.lock(millis());
-}
-void showAlert(const char *title, const char *message,
-               const AlertButton *buttons = nullptr, uint8_t count = 0) {
-  static const AlertButton done{"Done", nullptr};
-  if (!buttons || count == 0) {
-    buttons = &done;
-    count = 1;
-  }
-  if (count > kAlertMaxButtons) count = kAlertMaxButtons;
-  snprintf(alertDialog.title, sizeof(alertDialog.title), "%s", title ? title : "");
-  snprintf(alertDialog.message, sizeof(alertDialog.message), "%s", message ? message : "");
-  alertDialog.count = count;
-  for (uint8_t i = 0; i < count; ++i) {
-    snprintf(alertDialog.labels[i], sizeof(alertDialog.labels[i]), "%s", buttons[i].label);
-    alertDialog.actions[i] = buttons[i].action;
-  }
-  alertDialog.active = true;
-  screenDirty = true;
-}
 // Word-wraps text into lines of at most `width` pixels (font 2). Words longer
 // than a line are cut by drawFittedText. Returns the number of lines used.
 uint8_t wrapAlertText(const char *text, int16_t width, char lines[][kAlertLineBytes], uint8_t maxLines) {
@@ -499,10 +559,10 @@ uint8_t wrapAlertText(const char *text, int16_t width, char lines[][kAlertLineBy
     size_t n = 0;
     while (*p && *p != ' ' && n + 1 < sizeof(word)) word[n++] = *p++;
     word[n] = 0;
-    char candidate[kAlertLineBytes];
+    char candidate[kAlertLineBytes * 2];
     if (current[0]) snprintf(candidate, sizeof(candidate), "%s %s", current, word);
     else snprintf(candidate, sizeof(candidate), "%s", word);
-    if (tft.textWidth(candidate, 2) <= width || !current[0]) {
+    if ((strlen(candidate) < kAlertLineBytes && tft.textWidth(candidate, 2) <= width) || !current[0]) {
       snprintf(current, sizeof(current), "%s", candidate);
     } else {
       snprintf(lines[used++], kAlertLineBytes, "%s", current);
@@ -512,39 +572,117 @@ uint8_t wrapAlertText(const char *text, int16_t width, char lines[][kAlertLineBy
   if (current[0] && used < maxLines) snprintf(lines[used++], kAlertLineBytes, "%s", current);
   return used;
 }
+int16_t drawBar(const char *text, int16_t y, uint16_t ink) {
+  static char lines[2][kAlertLineBytes];
+  const int16_t w = screenWidth() - 16;
+  const uint8_t n = max<uint8_t>(1, wrapAlertText(text, w - 24, lines, 2));
+  const int16_t h = 12 + n * kAlertLineH;
+  cardBox(8, y, w, h, C_CARD);
+  tft.setTextColor(ink, C_CARD);
+  for (uint8_t i = 0; i < n; ++i) {
+    const int16_t tw = min<int16_t>(tft.textWidth(lines[i], 2), w - 24);
+    drawFittedText(lines[i], 8 + (w - tw) / 2, y + 7 + i * kAlertLineH, w - 24, 2);
+  }
+  return h;
+}
+
+// The box grows with its message, and buttons whose labels do not fit side by side are stacked.
+struct AlertLayout {
+  int16_t x, y, w, h;
+  int16_t titleY, messageY, buttonY, buttonH;
+  uint8_t lines;
+  bool stacked;
+};
+AlertLayout alertLayout() {
+  static char scratch[kAlertMessageLines][kAlertLineBytes];
+  AlertLayout l{};
+  l.w = min<int16_t>(screenWidth() - 32, kAlertMaxWidth);
+  l.buttonH = gloveControls ? 50 : 42;
+  const int16_t count = alertDialog.count ? alertDialog.count : 1, each = (l.w - 32 - 8 * (count - 1)) / count;
+  for (uint8_t i = 0; i < alertDialog.count; ++i)
+    if (meshui::textW(alertDialog.labels[i], meshui::Face::Bold) > each - 12) l.stacked = true;
+  l.lines = wrapAlertText(alertDialog.message, l.w - 32, scratch, kAlertMessageLines);
+  auto height = [&]() { return 16 + 26 + l.lines * kAlertLineH + 14 + (l.stacked ? count * (l.buttonH + 6) - 6 : l.buttonH) + 16; };
+  if (l.stacked && height() > screenHeight() - 8) l.buttonH = 36;
+  while (height() > screenHeight() - 8 && l.lines > 1) --l.lines;
+  l.h = height();
+  l.x = (screenWidth() - l.w) / 2;
+  l.y = max<int16_t>(4, (screenHeight() - l.h) / 2);
+  l.titleY = l.y + 16;
+  l.messageY = l.titleY + 26;
+  l.buttonY = l.messageY + l.lines * kAlertLineH + 14;
+  return l;
+}
+void alertButtonRect(const AlertLayout &l, uint8_t index, int16_t &x, int16_t &y, int16_t &w) {
+  const int16_t gap = 8, count = alertDialog.count ? alertDialog.count : 1, inner = l.w - 32;
+  if (l.stacked) { x = l.x + 16; w = inner; y = l.buttonY + index * (l.buttonH + 6); return; }
+  w = (inner - gap * (count - 1)) / count;
+  x = l.x + 16 + index * (w + gap);
+  y = l.buttonY;
+}
+void closeAlert() {
+  alertDialog.active = false;
+  screenDirty = true;
+  touchGuard.lock(millis());
+}
+void showAlert(const char *title, const char *message,
+               const AlertButton *buttons = nullptr, uint8_t count = 0) {
+  static const AlertButton done{"OK", nullptr, kAlertPrimary};
+  if (!buttons || count == 0) {
+    buttons = &done;
+    count = 1;
+  }
+  if (count > kAlertMaxButtons) count = kAlertMaxButtons;
+  snprintf(alertDialog.title, sizeof(alertDialog.title), "%s", title ? title : "");
+  snprintf(alertDialog.message, sizeof(alertDialog.message), "%s", message ? message : "");
+  alertDialog.count = count;
+  for (uint8_t i = 0; i < count; ++i) {
+    snprintf(alertDialog.labels[i], sizeof(alertDialog.labels[i]), "%s", buttons[i].label);
+    alertDialog.actions[i] = buttons[i].action;
+    alertDialog.styles[i] = buttons[i].style;
+  }
+  alertDialog.active = true;
+  screenDirty = true;
+  Serial.printf("[UI] alert: %s\n", alertDialog.title);
+}
+// The standard question before something is deleted: Cancel, or the red button.
+void confirmDanger(const char *title, const char *message, const char *label, void (*action)()) {
+  const AlertButton buttons[] = {{"Cancel", nullptr}, {label, action, kAlertDanger}};
+  showAlert(title, message, buttons, 2);
+}
 void drawAlertDialog() {
   if (!alertDialog.active) return;
   const AlertLayout l = alertLayout();
-  tft.fillRoundRect(l.x, l.y, l.w, l.h, 10, C_CARD);
-  tft.drawRoundRect(l.x, l.y, l.w, l.h, 10, C_MUTED);
-  tft.setTextColor(C_TEXT, C_CARD);
-  drawFittedText(alertDialog.title, l.x + 12, l.titleY, l.w - 24, 2);
-  char lines[kAlertMessageLines][kAlertLineBytes];
-  const uint8_t n = wrapAlertText(alertDialog.message, l.w - 24, lines, kAlertMessageLines);
+  static char lines[kAlertMessageLines][kAlertLineBytes];
+  tft.fillRoundRect(l.x - 1, l.y, l.w + 2, l.h + 2, 13, C_MUTED);  // soft edge, so the box stands out from cards
+  tft.fillRoundRect(l.x, l.y, l.w, l.h, 12, C_CARD);
+  meshui::fitText(alertDialog.title, l.x + 16, l.titleY, l.w - 32, C_TEXT, meshui::Face::Bold);
+  const uint8_t n = min(l.lines, wrapAlertText(alertDialog.message, l.w - 32, lines, kAlertMessageLines));
   tft.setTextColor(C_MUTED, C_CARD);
-  for (uint8_t i = 0; i < n; ++i) drawFittedText(lines[i], l.x + 12, l.messageY + i * 18, l.w - 24, 2);
+  for (uint8_t i = 0; i < n; ++i) drawFittedText(lines[i], l.x + 16, l.messageY + i * kAlertLineH, l.w - 32, 2);
   for (uint8_t i = 0; i < alertDialog.count; ++i) {
-    int16_t bx, bw;
-    alertButtonRect(l, i, bx, bw);
-    // Labels are fitted to the button, so "Retry connection" fits in a three-button row.
-    roundedButton(bx, l.buttonY, bw, l.buttonH, "", C_BG);
-    tft.setTextColor(C_TEXT, C_BG);
-    const int16_t textW = min<int16_t>(tft.textWidth(alertDialog.labels[i], 2), bw - 8);
-    drawFittedText(alertDialog.labels[i], bx + (bw - textW) / 2, l.buttonY + (l.buttonH - 16) / 2, bw - 8, 2);
+    int16_t bx, by, bw;
+    alertButtonRect(l, i, bx, by, bw);
+    const uint16_t fill = alertDialog.styles[i] == kAlertPrimary ? C_GOOD : alertDialog.styles[i] == kAlertDanger ? C_ALERT : C_NEUTRAL;
+    tft.fillRoundRect(bx, by, bw, l.buttonH, 10, fill);
+    meshui::fitText(alertDialog.labels[i], bx + bw / 2, by + (l.buttonH - 16) / 2, bw - 8, inkOn(fill), meshui::Face::Bold, 1);
   }
 }
 void handleAlertTouch(int16_t x, int16_t y) {
   const AlertLayout l = alertLayout();
   for (uint8_t i = 0; i < alertDialog.count; ++i) {
-    int16_t bx, bw;
-    alertButtonRect(l, i, bx, bw);
-    if (x >= bx && x < bx + bw && y >= l.buttonY && y < l.buttonY + l.buttonH) {
+    int16_t bx, by, bw;
+    alertButtonRect(l, i, bx, by, bw);
+    if (x >= bx && x < bx + bw && y >= by && y < by + l.buttonH) {
       void (*action)() = alertDialog.actions[i];
       closeAlert();
       if (action) action();
       return;
     }
   }
+  // A tap outside a one- or two-button dialog just closes it, so it can never trap the user.
+  // Dialogs that ask a real question (three buttons) still need an explicit choice.
+  if (alertDialog.count <= 2 && (x < l.x || x >= l.x + l.w || y < l.y || y >= l.y + l.h)) closeAlert();
 }
 bool routingCachePaused=false;
 void pauseMapCacheForRouting(bool paused){
@@ -565,19 +703,24 @@ void previewDestination(const GeoPoint &point,const char *name){
   view.center=point;following=false;page=Page::Map;
 }
 
+// The Light theme is the Bike app's palette (Google Maps light mode), map tones included.
 void applyTheme() {
   if (theme == 0) {
-    C_BG=0xEF7D; C_CARD=0xFFFF; C_TEXT=0x18E3; C_MUTED=0x7BEF;
-    C_BLUE=0x1D7F; C_WATER=0x9E7F; C_PARK=0xAF37; C_ROAD=0xFFFF;
-    C_MAJOR_ROAD=0xFD20; C_TRAIL=0xAD55; C_RIVER=0x5DDF;
-    C_BOUNDARY=0xBDF7; C_CONTOUR=0xD69A; C_ALERT=0xD000; C_GOOD=0x0480;
+    C_BG=rgbNearest(0xF1,0xF3,0xF4); C_CARD=0xFFFF; C_TEXT=rgbNearest(0x20,0x21,0x24); C_MUTED=rgbNearest(0x5F,0x63,0x68);
+    C_LINE=rgbNearest(0xDA,0xDC,0xE0); C_NEUTRAL=rgbNearest(0xE8,0xEA,0xED); C_ACCENT=rgbNearest(0xF2,0x99,0x00);
+    C_BLUE=rgbNearest(0x1A,0x73,0xE8); C_GOOD=rgbNearest(0x18,0x80,0x38); C_ALERT=rgbNearest(0xD9,0x30,0x25);
+    C_LAND=rgbNearest(0xF4,0xF1,0xE7); C_WATER=rgbNearest(0xA8,0xD5,0xF5); C_PARK=rgbNearest(0xD2,0xE7,0xC9);
+    C_ROAD=rgbNearest(0xBF,0xC7,0xD1); C_MAJOR_ROAD=rgbNearest(0xA6,0xB1,0xC0); C_TRAIL=rgbNearest(0x8D,0x96,0x9F);
+    C_RIVER=rgbNearest(0x7F,0xBD,0xE8); C_BOUNDARY=rgbNearest(0xD5,0xD2,0xC8); C_CONTOUR=rgbNearest(0xDD,0xD9,0xC4);
   } else if (theme == 1) {
     C_BG=0x0841; C_CARD=0x18E3; C_TEXT=0xEF7D; C_MUTED=0x9492;
+    C_LINE=0x39E7; C_NEUTRAL=0x2965; C_ACCENT=0xFD20; C_LAND=0x0841;
     C_BLUE=0x4DFF; C_WATER=0x1948; C_PARK=0x12A4; C_ROAD=0xAD55;
     C_MAJOR_ROAD=0xFD20; C_TRAIL=0xC638; C_RIVER=0x5DDF;
     C_BOUNDARY=0x528A; C_CONTOUR=0x528A; C_ALERT=0xFAAA; C_GOOD=0x5FEA;
   } else {
     C_BG=0x0000; C_CARD=0x1800; C_TEXT=0xD800; C_MUTED=0x7800;
+    C_LINE=0x5000; C_NEUTRAL=0x3000; C_ACCENT=0xE800; C_LAND=0x0000;
     C_BLUE=0xF800; C_WATER=0x4000; C_PARK=0x2800; C_ROAD=0xA800;
     C_MAJOR_ROAD=0xE800; C_TRAIL=0x9000; C_RIVER=0xB800;
     C_BOUNDARY=0x5800; C_CONTOUR=0x5000; C_ALERT=0xF800; C_GOOD=0xA800;
@@ -585,27 +728,57 @@ void applyTheme() {
 }
 
 uint16_t listRowHeight() { return gloveControls ? 56 : 44; }
-uint8_t listPageSize() { return (screenHeight() - 104) / listRowHeight(); }
+uint8_t listPageSize() { return (screenHeight() - (scrollLists ? 62 : 104)) / listRowHeight(); }
 // The Device page has two action buttons above its pager, so its list stops higher.
 uint8_t devicePageSize() { return (screenHeight() - 160) / listRowHeight(); }
+// The standard back button, top left on every page: a chevron and where it leads. Its touch area is
+// larger than the button (y < 48, x < 100).
+void backButton(const char *label,uint16_t fill=C_CARD){
+  const int w=min(88,34+(int)tft.textWidth(label,2));
+  cardBox(8,8,w,32,fill,16);
+  meshui::chevronLeft(20,24,inkOn(fill));
+  tft.setTextDatum(TL_DATUM);tft.setTextColor(inkOn(fill),fill);tft.drawString(label,28,16,2);
+}
+void headerTitle(const char *title,int16_t reserveRight=0){
+  meshui::fitText(title,106,15,screenWidth()-118-reserveRight,C_TEXT,meshui::Face::Bold);
+  tft.setTextDatum(TL_DATUM);
+}
+// Rows where one of several is chosen: the chosen one is blue.
+void choiceRow(int16_t x,int16_t y,int16_t w,int16_t h,const char *label,bool chosen){roundedButton(x,y,w,h,label,chosen?C_BLUE:C_CARD);}
+// File and memory sizes: kB up to 999, then MB and GB.
+void formatBytes(double bytes,char *text,size_t size){
+  if(bytes<999500)snprintf(text,size,"%.0f KB",bytes/1000);
+  else if(bytes<999.5e6)snprintf(text,size,"%.1f MB",bytes/1e6);
+  else snprintf(text,size,"%.1f GB",bytes/1e9);
+}
 void pageHeader(const char *title) {
   tft.fillScreen(C_BG);
   // The back area remains glove sized even when the label is compact.
   const Page back=page==Page::Device?deviceReturn:page==Page::Settings?mapSettingsReturn:page==Page::Layers?Page::Map:page==Page::Navigate?navigationReturn:appReturn;
-  const bool radioSubpage=page>Page::Radio&&page<=Page::RadioConnect;
-  tft.setTextColor(C_TEXT,C_BG); tft.drawString(radioSubpage||page==Page::Options||page==Page::Editor||page==Page::Coordinates||page==Page::GpsSettings||page==Page::NumberPad||page==Page::HealthDetails?"< Back":back==Page::Home?"< Home":back==Page::Map?"< Map":"< Back",12,16,2);
-  tft.setTextDatum(TL_DATUM);
-  const int16_t titleWidth=screenWidth()-126;
-  drawFittedText(title,114,16,titleWidth,2);
+  const bool radioSubpage=page>Page::MeshHome&&page<=Page::MeshConfirm;
+  backButton(radioSubpage||page==Page::HomeSettings||page==Page::HomeArrange||page==Page::Autostart||page==Page::HelpHome||page==Page::HelpTopic||page==Page::Options||page==Page::Editor||page==Page::Coordinates||page==Page::GpsSettings||page==Page::NumberPad||page==Page::HealthDetails?"Back":back==Page::Home?"Home":back==Page::Map?"Map":"Back");
+  headerTitle(title);
 }
-void listPagerSized(uint8_t offset,uint16_t total,uint8_t size) {
-  char label[24]; snprintf(label,sizeof(label),"%u-%u / %u",offset+1,
-      (unsigned)min((uint16_t)(offset+size),total),(unsigned)total);
-  roundedButton(10,screenHeight()-48,72,40,"Prev");
-  roundedButton(screenWidth()-82,screenHeight()-48,72,40,"Next");
-  tft.setTextColor(C_MUTED,C_BG); tft.drawCentreString(label,screenWidth()/2,screenHeight()-34,2);
+// The list on screen that a drag can scroll. Each list's render registers itself here.
+struct ScrollRef{uint8_t *offset=nullptr;uint16_t total=0;uint8_t size=0;Page page=Page::Home;bool valid=false;};
+ScrollRef gScroll;
+void listPagerSized(uint8_t &offset,uint16_t total,uint8_t size) {
+  if(scrollLists){
+    // Scrolling lists: no buttons. The list is dragged, and a thin bar shows where you are.
+    if(total>size&&offset>total-size)offset=total-size;
+    gScroll=ScrollRef{&offset,total,size,page,true};
+    if(total>size){
+      const int top=50,h=screenHeight()-62-top,thumb=max(20,h*size/total);
+      const int y=top+(h-thumb)*offset/(total-size);
+      tft.fillRoundRect(screenWidth()-5,y,3,thumb,1,C_MUTED);
+    }
+    return;
+  }
+  if(total<=size)return;
+  if(offset>0)roundedButton(10,screenHeight()-48,72,40,"Prev");
+  if(offset+size<total)roundedButton(screenWidth()-82,screenHeight()-48,72,40,"Next");
 }
-void listPager(uint8_t offset,uint16_t total) { listPagerSized(offset,total,listPageSize()); }
+void listPager(uint8_t &offset,uint16_t total) { listPagerSized(offset,total,listPageSize()); }
 void detailLine(int16_t y,const char *label,const char *value,uint16_t color=0) {
   const bool stacked=tft.textWidth(label,2)+tft.textWidth(value,2)>screenWidth()-32;
   tft.setTextColor(C_MUTED,C_BG); tft.drawString(label,12,y,stacked?1:2);
@@ -833,9 +1006,8 @@ bool drawFeature(FeatureType type, uint8_t minZoom, const char *name,
 
 void roundedButton(int16_t x, int16_t y, int16_t w, int16_t h,
                    const char *label, uint16_t fill) {
-  tft.fillRoundRect(x, y, w, h, 8, fill);
-  tft.drawRoundRect(x, y, w, h, 8, C_MUTED);
-  tft.setTextColor(C_TEXT, fill); tft.setTextDatum(MC_DATUM); tft.setTextSize(1);
+  cardBox(x, y, w, h, fill);
+  tft.setTextColor(inkOn(fill), fill); tft.setTextDatum(MC_DATUM); tft.setTextSize(1);
   tft.setTextDatum(TL_DATUM);
   const int16_t textWidth=tft.textWidth(label,2);
   drawFittedText(label,x+max((int16_t)8,(int16_t)((w-textWidth)/2)),y+(h-16)/2,w-16);
@@ -843,18 +1015,19 @@ void roundedButton(int16_t x, int16_t y, int16_t w, int16_t h,
 
 void toggleRow(int16_t y,const char *label,bool on){
   const int16_t h=listRowHeight()-4,w=gloveControls?60:50,sh=gloveControls?32:28;
-  tft.fillRoundRect(10,y,screenWidth()-20,h,8,C_CARD);
+  cardBox(10,y,screenWidth()-20,h,C_CARD);
   tft.setTextColor(C_TEXT,C_CARD);drawFittedText(label,20,y+(h-16)/2,screenWidth()-w-52);
   const int16_t x=screenWidth()-w-20,sy=y+(h-sh)/2;
-  tft.fillRoundRect(x,sy,w,sh,sh/2,on?C_GOOD:C_MUTED);
+  tft.fillRoundRect(x,sy,w,sh,sh/2,on?C_GOOD:theme==0?C_LINE:C_MUTED);
   tft.fillCircle(on?x+w-sh/2:x+sh/2,sy+sh/2,sh/2-3,theme==2?C_TEXT:0xFFFF);
 }
 
 void setBacklight() {
 #if CONFIG_BACKLIGHT_PIN >= 0
-  const uint8_t brightness = driveProfiles.active!=Drive::Profiles::Kind::None?
+  const uint8_t full = driveProfiles.active!=Drive::Profiles::Kind::None?
     min(driveProfiles.brightness(),(uint8_t)(lowPowerMode?90:255)):
     theme ? (lowPowerMode ? 24 : 55) : (lowPowerMode ? 90 : CONFIG_BACKLIGHT_BRIGHTNESS);
+  const uint8_t brightness = max(8, full * screenBrightness / 100);
 #if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
   static bool attached=false;
   if(!attached)attached=ledcAttach(CONFIG_BACKLIGHT_PIN,CONFIG_BACKLIGHT_PWM_HZ,8);
@@ -875,7 +1048,7 @@ void loadSettings() {
   preferences.begin("mapnav", false);
   voiceEnabled=preferences.getBool("voice",true);voiceVolume=min((uint8_t)100,preferences.getUChar("volume",60));
   cameraWarnings=preferences.getBool("cameras",true);cameraSound=preferences.getBool("cameraSound",true);
-  showMapsStatusBar=preferences.getBool("mapsTopBar",true);showWaypointLabels=preferences.getBool("wpLabels",true);favoritesFirst=preferences.getBool("wpFavFirst",true);
+  showMapsStatusBar=preferences.getBool("mapsTopBar",true);trailsHideRoads=preferences.getBool("trHideRd",false);showWaypointLabels=preferences.getBool("wpLabels",true);favoritesFirst=preferences.getBool("wpFavFirst",true);
   driveProfiles.mode=(Drive::Profiles::Mode)min((uint8_t)4,preferences.getUChar("drvProfile",0));
   directionAware=preferences.getBool("drvDirection",true);speedAssistant=preferences.getBool("drvSpeed",true);
   driveFences.enabled=preferences.getBool("drvFences",true);
@@ -883,17 +1056,11 @@ void loadSettings() {
   driveDashboard.layout=preferences.getUChar("drvLayout",0);driveDashboard.favorites=preferences.getUChar("drvFavorites",63);
   for(unsigned i=0;i<4;++i){char key[12];snprintf(key,sizeof(key),"drvWidget%u",i);driveDashboard.widgets[i]=preferences.getUChar(key,driveDashboard.widgets[i]);}
   driveDashboard.sanitize();
-  meshRxPin=preferences.getChar("meshRX",CONFIG_MESH_RX_PIN);meshTxPin=preferences.getChar("meshTX",CONFIG_MESH_TX_PIN);
-  if(!GpsPins::pair(meshRxPin,meshTxPin)||meshTxPin<0){meshRxPin=CONFIG_MESH_RX_PIN;meshTxPin=CONFIG_MESH_TX_PIN;}
-  meshBaud=preferences.getUInt("meshBaud",CONFIG_MESH_BAUD);
-  bool meshKnownBaud=false;for(auto rate:UiOptions::bauds)if(meshBaud==rate)meshKnownBaud=true;if(!meshKnownBaud)meshBaud=CONFIG_MESH_BAUD;
-  meshChannel=min((uint8_t)7,preferences.getUChar("meshChan",0));meshSaveHistory=preferences.getBool("meshLog",false);
   const GeoPoint saved{preferences.getInt("lastLat",CONFIG_DEFAULT_LAT_E6),preferences.getInt("lastLon",CONFIG_DEFAULT_LON_E6)};
   if(saved.latE6>=-90000000&&saved.latE6<=90000000&&saved.lonE6>=-180000000&&saved.lonE6<=180000000)view.center=saved;
   gpsRxPin=preferences.getChar("gpsRX",CONFIG_GPS_RX_PIN);gpsTxPin=preferences.getChar("gpsTX",CONFIG_GPS_TX_PIN);
   if(!GpsPins::pair(gpsRxPin,gpsTxPin)){gpsRxPin=CONFIG_GPS_RX_PIN;gpsTxPin=CONFIG_GPS_TX_PIN;}
   gpsAutoBaud=preferences.getBool("gpsAuto",CONFIG_GPS_AUTO_DETECT);
-  gpsViaGateway=CONFIG_MESH_EXTERNAL_NODE_ENABLED&&preferences.getBool("gpsGateway",CONFIG_GPS_SOURCE_GATEWAY);
   gpsCommands=preferences.getBool("gpsCmd",false)&&gpsTxPin>=0;
   gpsPreferredBaud=preferences.getUInt("gpsPref",CONFIG_GPS_BAUD);
   bool knownBaud=false;for(auto baud:UiOptions::bauds)if(baud==gpsPreferredBaud)knownBaud=true;
@@ -904,12 +1071,26 @@ void loadSettings() {
   gpsGnss=min((uint8_t)2,preferences.getUChar("gpsGNSS",0));gpsPower=min((uint8_t)1,preferences.getUChar("gpsPwr",0));
   imperialUnits = preferences.getBool("imperial", CONFIG_DEFAULT_IMPERIAL_UNITS);
   lowPowerMode = preferences.getBool("lowpower", CONFIG_DEFAULT_LOW_POWER);
+  screenBrightness = constrain((int)preferences.getUChar("bright", 100), 10, 100);
   gloveControls = preferences.getBool("gloves", CONFIG_DEFAULT_GLOVE_CONTROLS);
   clock24Hour = preferences.getBool("clock24", false);
   wifiAtBoot = preferences.getBool("wifiBoot", false);
+  keyboardLayout = min((uint8_t)2, preferences.getUChar("kbLayout", 0));
+  scrollLists = preferences.getBool("scrollList", true);
+  minorAlerts = preferences.getBool("minorAlert", true);
+  autostartOn = preferences.getBool("autoOn", false);
+  autostartApp = min((uint8_t)3, preferences.getUChar("autoApp", 0));
+  WifiLink::state.autoConnect = preferences.getBool("autoConn", true);
+  WifiLink::state.timeoutMs = constrain((uint32_t)preferences.getUChar("wifiTmo", 15), 5u, 60u) * 1000UL;
+  autoAlertStyle = min((uint8_t)1, preferences.getUChar("autoAlert", 0));
   lowDataMode = preferences.getBool("lowData", false);
   smallStatusIcons = preferences.getBool("smallIcons", false);
+  loadHomeOrder();
   autoZone = preferences.getBool("autoZone", true);
+  voice.micPin=preferences.getShort("micDin",-1);
+  preferences.getString("chatUrl", Chat::settings.url, sizeof(Chat::settings.url));
+  preferences.getString("chatModel", Chat::settings.model, sizeof(Chat::settings.model));
+  preferences.getString("chatKey", Chat::settings.key, sizeof(Chat::settings.key));
   WifiLink::loadSaved(preferences);
   mapQuality = MapQuality::normalized(preferences.getUChar("quality",CONFIG_DEFAULT_MAP_QUALITY));
   theme=min((uint8_t)2,preferences.getUChar("theme",0));
@@ -935,16 +1116,13 @@ void loadSettings() {
 void saveSettings() {
   preferences.putBool("voice",voiceEnabled);preferences.putUChar("volume",voiceVolume);
   preferences.putBool("cameras",cameraWarnings);preferences.putBool("cameraSound",cameraSound);
-  preferences.putBool("mapsTopBar",showMapsStatusBar);preferences.putBool("wpLabels",showWaypointLabels);preferences.putBool("wpFavFirst",favoritesFirst);
+  preferences.putBool("mapsTopBar",showMapsStatusBar);preferences.putBool("trHideRd",trailsHideRoads);preferences.putBool("wpLabels",showWaypointLabels);preferences.putBool("wpFavFirst",favoritesFirst);
   preferences.putUChar("drvProfile",(uint8_t)driveProfiles.mode);
   preferences.putBool("drvDirection",directionAware);preferences.putBool("drvSpeed",speedAssistant);preferences.putBool("drvFences",driveFences.enabled);
   preferences.putFloat("drvFenceRadius",driveFences.newRadius);
   preferences.putUChar("drvLayout",driveDashboard.layout);preferences.putUChar("drvFavorites",driveDashboard.favorites);
   for(unsigned i=0;i<4;++i){char key[12];snprintf(key,sizeof(key),"drvWidget%u",i);preferences.putUChar(key,driveDashboard.widgets[i]);}
-  preferences.putChar("meshRX",meshRxPin);preferences.putChar("meshTX",meshTxPin);preferences.putUInt("meshBaud",meshBaud);
-  preferences.putUChar("meshChan",meshChannel);preferences.putBool("meshLog",meshSaveHistory);
   preferences.putChar("gpsRX",gpsRxPin);preferences.putChar("gpsTX",gpsTxPin);
-  preferences.putBool("gpsGateway",gpsViaGateway);
   preferences.putBool("gpsAuto",gpsAutoBaud);preferences.putBool("gpsCmd",gpsCommands);
   preferences.putUInt("gpsPref",gpsPreferredBaud);
   preferences.putUChar("gpsHz",gpsRequestedHz);preferences.putUChar("gpsGNSS",gpsGnss);preferences.putUChar("gpsPwr",gpsPower);
@@ -954,9 +1132,23 @@ void saveSettings() {
   preferences.putBool("gloves", gloveControls);
   preferences.putBool("clock24", clock24Hour);
   preferences.putBool("wifiBoot", wifiAtBoot);
+  preferences.putUChar("kbLayout", keyboardLayout);
+  preferences.putBool("scrollList", scrollLists);
+  preferences.putBool("minorAlert", minorAlerts);
+  preferences.putBool("autoOn", autostartOn);
+  preferences.putUChar("autoApp", autostartApp);
+  preferences.putBool("autoConn", WifiLink::state.autoConnect);
+  preferences.putUChar("wifiTmo", (uint8_t)(WifiLink::state.timeoutMs / 1000));
+  preferences.putUChar("autoAlert", autoAlertStyle);
   preferences.putBool("lowData", lowDataMode);
   preferences.putBool("smallIcons", smallStatusIcons);
+  preferences.putBool("homeAnim", homeAnimate);
+  preferences.putBytes("homeOrd2", homeOrder, kHomeApps);
   preferences.putBool("autoZone", autoZone);
+  preferences.putShort("micDin",(int16_t)voice.micPin);
+  preferences.putString("chatUrl", Chat::settings.url);
+  preferences.putString("chatModel", Chat::settings.model);
+  preferences.putString("chatKey", Chat::settings.key);
   preferences.putUChar("theme",driveProfiles.mode==Drive::Profiles::Mode::Manual?theme:driveManualTheme);
   preferences.putShort("utcOffset",utcOffsetMinutes);
   preferences.putBool("contours", layers.contours);
@@ -1078,14 +1270,12 @@ uint16_t touchTargetSize() { return gloveControls ? 62 : 42; }
 
 void hamburgerButton() {
   const int16_t height=gloveControls?44:26,center=8+height/2;
-  tft.fillRoundRect(8, 8, 34, height, 7, C_CARD);
-  tft.drawRoundRect(8, 8, 34, height, 7, C_MUTED);
+  cardBox(8, 8, 34, height, C_CARD, 8);
   for (int16_t y = center-5; y <= center+5; y += 5) tft.drawFastHLine(17, y, 16, C_TEXT);
 }
 
 void locationButton(int16_t x, int16_t y, int16_t size = 44, int16_t height = 38) {
-  tft.fillRoundRect(x, y, size, height, 10, C_CARD);
-  tft.drawRoundRect(x, y, size, height, 10, C_MUTED);
+  cardBox(x, y, size, height, C_CARD);
   const int16_t cx = x + size / 2, cy = y + height / 2;
   const int16_t arm = size > 50 ? 13 : 9;
   const int16_t tail = height > 50 ? 15 : 11;
@@ -1102,15 +1292,19 @@ float destinationDistanceMeters() {
   return NavigationData::distanceMeters(lastGpsPoint,destination.point);
 }
 
+// Distances in the chosen units, rounded: 85 ft, 450 ft, 1.4 mi, 12 mi / 85 m, 450 m, 1.4 km, 12 km.
 void formatDistance(float meters, char *buffer, size_t length) {
-  if (imperialUnits) {
-    if (meters >= 804.67f) snprintf(buffer, length, "%.1f mi", meters / 1609.34f);
-    else snprintf(buffer, length, "%d ft", (int)lroundf(meters * 3.28084f));
-  } else if (meters >= 1000.0f) {
-    snprintf(buffer, length, "%.1f km", meters / 1000.0f);
-  } else {
-    snprintf(buffer, length, "%d m", (int)lroundf(meters));
-  }
+  const float small = imperialUnits ? meters * 3.28084f : meters;
+  const float large = imperialUnits ? meters / 1609.34f : meters / 1000.0f;
+  if (imperialUnits ? large >= 0.2f : large >= 0.995f) {
+    const float tenths = roundf(large * 10) / 10;
+    const bool whole = large >= 10 || tenths == roundf(tenths);
+    snprintf(buffer, length, whole ? "%.0f %s" : "%.1f %s", whole ? roundf(large) : tenths, imperialUnits ? "mi" : "km");
+  } else snprintf(buffer, length, "%ld %s", small >= 100 ? lroundf(small / 10) * 10 : lroundf(small), imperialUnits ? "ft" : "m");
+}
+void formatSpeed(float kmph, char *buffer, size_t length) {
+  if (isfinite(kmph)) snprintf(buffer, length, "%.0f %s", imperialUnits ? kmph / 1.609344f : kmph, imperialUnits ? "mph" : "km/h");
+  else snprintf(buffer, length, "--");
 }
 
 void drawDestination() {
@@ -1120,12 +1314,12 @@ void drawDestination() {
   // Guidance belongs to the live GPS fix, never the draggable viewport center.
   if(gpsHasFix&&!navSession.road()){int16_t fromX,fromY;project(lastGpsPoint,view,fromX,fromY);tft.drawLine(fromX,fromY,x,y,C_ALERT);}
   tft.fillCircle(x, y, 7, C_BLUE); tft.fillCircle(x, y, 3, C_CARD);
-  const int16_t h=gloveControls?56:38,yPanel=screenHeight()-(gloveControls?60:49);
+  const int16_t h=gloveControls?56:38,yPanel=screenHeight()-(gloveControls?70:54);
   const int16_t panelX=62,panelWidth=screenWidth()-108-panelX;
-  tft.fillRoundRect(12,yPanel,44,h,8,C_ALERT);
+  cardBox(12,yPanel,44,h,C_ALERT);
   tft.drawLine(27,yPanel+h/2-6,41,yPanel+h/2+6,0xFFFF);
   tft.drawLine(27,yPanel+h/2+6,41,yPanel+h/2-6,0xFFFF);
-  tft.fillRoundRect(panelX,yPanel,panelWidth,h,8,C_CARD);
+  cardBox(panelX,yPanel,panelWidth,h,C_CARD);
   char message[40];
   const float meters = navSession.road()&&roadFix.valid?roadFix.remaining:destinationDistanceMeters();
   if (gpsHasFix) {
@@ -1153,22 +1347,23 @@ void drawBlueDot() {
 
 void drawScale() {
   const float desiredMeters = view.metersPerPixel * 85.0f;
-  const float choices[] = {10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000};
-  float meters = choices[0];
+  const float metric[] = {10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000};
+  const float imperial[] = {20, 50, 100, 200, 500, 1000, 2640, 5280, 10560, 26400, 52800};  // feet
+  float meters = metric[0], shown = 0;
   if (imperialUnits) {
-    const float desiredFeet = desiredMeters * 3.28084f;
-    for (float feet : choices) if (feet <= desiredFeet) meters = feet / 3.28084f;
-  } else {
-    for (float candidate : choices) if (candidate <= desiredMeters) meters = candidate;
-  }
+    shown = imperial[0];
+    for (float feet : imperial) if (feet <= desiredMeters * 3.28084f) shown = feet;
+    meters = shown / 3.28084f;
+  } else for (float candidate : metric) if (candidate <= desiredMeters) meters = candidate;
   const int16_t pixels = (int16_t)(meters / view.metersPerPixel);
   const int16_t x = 18, y = screenHeight() - 66;
   // Endpoints start at the bar, making the scale read as |_____________|.
   tft.drawFastVLine(x, y-6, 7, C_TEXT); tft.drawFastHLine(x, y, pixels, C_TEXT);
   tft.drawFastVLine(x + pixels, y-6, 7, C_TEXT);
   char label[16];
-  formatDistance(meters, label, sizeof(label));
-  tft.setTextColor(C_TEXT, C_BG); tft.drawString(label, x, y - 17, 2);
+  if (imperialUnits && shown < 2640) snprintf(label, sizeof(label), "%.0f ft", shown);
+  else formatDistance(meters, label, sizeof(label));
+  tft.setTextColor(C_TEXT, C_LAND); tft.drawString(label, x, y - 17, 2);
 }
 
 bool drawOriginalRouteSegment(const GeoPoint &start,const GeoPoint &end,void *) {
@@ -1196,11 +1391,11 @@ void drawRouteAndBreadcrumbs() {
     const bool guided=navigation.backtrackActive&&
       navigation.breadcrumbs[i-1].cumulativeMeters>=navigation.backtrackSegmentStartDistance()&&
       navigation.breadcrumbs[i].cumulativeMeters>navigation.backtrackSegmentStartDistance();
-    drawGeoPath(line,2,guided?C_MAJOR_ROAD:C_TRAIL,1);
+    drawGeoPath(line,2,guided?C_ACCENT:C_TRAIL,1);
   }
   if(navigation.backtrackActive){
     int16_t x,y;project(navigation.backtrackTarget(),view,x,y);
-    tft.fillCircle(x,y,7,C_MAJOR_ROAD);tft.drawCircle(x,y,8,C_CARD);
+    tft.fillCircle(x,y,7,C_ACCENT);tft.drawCircle(x,y,8,C_CARD);
   }
 }
 void drawTrailGuidance() {
@@ -1208,7 +1403,7 @@ void drawTrailGuidance() {
     const int16_t y=gloveControls?58:42,h=gloveControls?80:70;
     const bool paused=!gpsHasFix||gpsPositionRejected;
     const uint16_t fill=theme==2?C_CARD:paused||roadOffRoute?C_ALERT:C_GOOD;
-    tft.fillRoundRect(8,y,screenWidth()-16,h,10,fill);tft.setTextColor(theme==2?C_TEXT:0xFFFF,fill);
+    cardBox(8,y,screenWidth()-16,h,fill);tft.setTextColor(inkOn(fill),fill);
     if(paused){drawFittedText("GPS unavailable - guidance paused",20,y+12,screenWidth()-40);return;}
     if(roadOffRoute){drawFittedText("Off route - stop safely to recalculate",20,y+12,screenWidth()-40);return;}
     if(!roadFix.valid)return;
@@ -1239,13 +1434,11 @@ void drawTrailGuidance() {
   }
   if (!text[0]) return;
   const int16_t y=gloveControls?58:42;
-  tft.fillRoundRect(8,y,screenWidth()-16,28,7,C_CARD);
-  tft.setTextColor(offRouteAlert||!gpsHasFix?C_ALERT:C_TEXT,C_CARD);
-  tft.drawCentreString(text,screenWidth()/2,y+7,2);
+  drawBar(text,y,offRouteAlert||!gpsHasFix?C_ALERT:C_TEXT);
   if(navigation.backtrackActive&&gpsHasFix){
     float h=0;const bool relative=navigationHeading(h);
     const float b=NavigationData::bearingDegrees(lastGpsPoint,navigation.backtrackTarget());
-    headingArrow(screenWidth()-24,y+14,10,relative?Backcountry::relativeBearing(b,h):b,C_MAJOR_ROAD);
+    headingArrow(screenWidth()-24,y+14,10,relative?Backcountry::relativeBearing(b,h):b,C_ACCENT);
   }
 }
 void drawSavedWaypoints() {
@@ -1254,36 +1447,45 @@ void drawSavedWaypoints() {
     const auto &w=navigation.waypoints[i];
     int16_t x,y; project(w.point,view,x,y);
     if (x<0||x>=screenWidth()||y<36||y>=screenHeight()) continue;
-    const uint16_t color=w.type==NavigationData::WaypointType::Hazard?C_ALERT:w.favorite?C_MAJOR_ROAD:C_BLUE;
+    const uint16_t color=w.type==NavigationData::WaypointType::Hazard?C_ALERT:w.favorite?C_ACCENT:C_BLUE;
     tft.fillCircle(x,y,5,color); tft.drawCircle(x,y,6,C_CARD);
     if(showWaypointLabels){tft.setTextColor(C_TEXT);drawFittedText(w.label,x+8,y-5,min((int16_t)120,(int16_t)(screenWidth()-x-12)),1);}
   }
   if (navigation.homeValid&&!(waypointMoving&&waypointSelected<navigation.waypointCount&&navigation.waypoints[waypointSelected].type==NavigationData::WaypointType::Home)) {
     int16_t x,y; project(navigation.home.point,view,x,y);
-    tft.drawTriangle(x,y-8,x-8,y+2,x+8,y+2,C_MAJOR_ROAD);
-    tft.drawRect(x-5,y+2,10,8,C_MAJOR_ROAD);
+    tft.drawTriangle(x,y-8,x-8,y+2,x+8,y+2,C_ACCENT);
+    tft.drawRect(x-5,y+2,10,8,C_ACCENT);
   }
 }
-const uint8_t kMenuCount=16;
+const uint8_t kMenuCount=14;
+// Rows in display order. Routes, bookmarks, elevation and Emergency open from Settings.
+const uint8_t kMenuOrder[kMenuCount]={0,1,17,2,4,5,8,9,10,12,13,14,15,16};
 const char *menuLabel(uint8_t index) {
-  static const char *labels[]={"Map settings","Layers","Waypoints","GPX navigation","Backtrack",
-    "Save map bookmark","Open bookmarks","Elevation / profile","Compass","GPS / battery",
-    "Weather","Emergency / home","New hike (archive track)","Phone settings","Legend","Home screen"};
-  if (index==3 && routeFollowing) return "End navigation";
+  static const char *labels[]={"Map settings","Layers","Waypoints","","Backtrack",
+    "Save map bookmark","","","Compass","GPS / battery",
+    "Weather","","New hike (archive track)","Phone settings","Legend","Home screen","New trail (record)","Download maps"};
   if (index==4 && navigation.backtrackActive) return "Stop backtrack";
+  if (index==16 && trails::isRecording()) {static char text[32];char d[16];formatDistance(trails::recordedMeters(),d,sizeof(d));snprintf(text,sizeof(text),"Stop trail (%s)",d);return text;}
   return labels[index];
 }
 void drawSidebar() {
   const int16_t w=min((int16_t)272,(int16_t)(screenWidth()-30));
   tft.fillRect(0,0,w,screenHeight(),C_CARD);
-  tft.setTextColor(C_TEXT,C_CARD); tft.drawString("Map Navigator",12,14,4);
+  tft.setTextColor(C_TEXT,C_CARD); meshui::put("Maps",16,14,C_TEXT,meshui::Face::Title);
   const uint8_t count=listPageSize();
   for(uint8_t row=0;row<count && menuOffset+row<kMenuCount;++row) {
     const int16_t y=50+row*listRowHeight();
-    roundedButton(8,y,w-16,listRowHeight()-4,menuLabel(menuOffset+row),C_BG);
+    roundedButton(8,y,w-16,listRowHeight()-4,menuLabel(kMenuOrder[menuOffset+row]),C_BG);
   }
-  roundedButton(8,screenHeight()-48,72,40,"Prev");
-  roundedButton(w-80,screenHeight()-48,72,40,"Next");
+  if(scrollLists){
+    gScroll=ScrollRef{&menuOffset,kMenuCount,listPageSize(),page,true};
+    if(kMenuCount>listPageSize()){const int top=50,h=screenHeight()-62-top,sz=listPageSize(),thumb=max(20,h*sz/kMenuCount);
+      tft.fillRoundRect(w-5,top+(h-thumb)*menuOffset/(kMenuCount-sz),3,thumb,1,C_MUTED);}
+    tft.setTextColor(C_MUTED,C_CARD);tft.drawCentreString("Drag to scroll / tap outside to close",w/2,screenHeight()-34,1);
+    return;
+  }
+  if(menuOffset>0)roundedButton(8,screenHeight()-48,72,40,"Prev");
+  if(menuOffset+count<kMenuCount)roundedButton(w-80,screenHeight()-48,72,40,"Next");
   tft.setTextColor(C_MUTED,C_CARD);tft.drawCentreString("Tap outside",w/2,screenHeight()-34,2);
 }
 void cameraStatus(char *text,size_t size){
@@ -1297,7 +1499,11 @@ void cameraStatus(char *text,size_t size){
   }else if(cameraAlerts.overflow)snprintf(text,size,"Dense area: nearest 64 retained");
   else snprintf(text,size,"No nearby camera in loaded data");
 }
-constexpr uint32_t kMapFrameBudgetMs=120;
+// Bottom right on the map: Navigate for a chosen destination, End while navigating, nothing otherwise.
+bool mapActionShown(){return navSession.active()||destination.active;}
+int16_t mapActionY(){return screenHeight()-(gloveControls?70:56);}
+bool onMapAction(int x,int y){return mapActionShown()&&y>=mapActionY()&&y<screenHeight()-8&&x>=screenWidth()-100;}
+constexpr uint32_t kMapFrameBudgetMs=400;  // a normal frame takes ~130 ms; this only cuts off a very slow load
 void renderMap() {
   const uint32_t started=millis();
   static bool cached=false;
@@ -1315,15 +1521,20 @@ void renderMap() {
   static RenderContext context{};context.display=&tft;context.view=&view;context.labelCount=0;
   bool validMap=cacheHit;
   if(!cacheHit){
-    tft.fillScreen(C_BG);
+    tft.fillScreen(C_LAND);
     // At regional zoom show only major roads and water, rather than processing
     // optional detail/labels before the useful overview is visible.
     const uint8_t detailZoom=view.metersPerPixel>=18.0f?1:zoomLevel(view);
     // A frame stops after kMapFrameBudgetMs so touches are answered during a slow load.
-    MapStore::frameDeadline=millis()+kMapFrameBudgetMs;
+    // The partial frame is thrown away and drawing restarts, so a frame that cannot fit in the
+    // budget would repeat forever. After one cut-off attempt, the next frame runs to completion.
+    static bool lastFrameCut=false;
+    // Without a finger waiting there is nothing to answer, and cutting the frame would only draw it twice.
+    MapStore::frameDeadline=lastFrameCut?0:millis()+kMapFrameBudgetMs;
     validMap=sdReady&&maps.visitVisible(view,layers,drawFeature,&context,screenWidth(),screenHeight(),detailZoom,mapQuality,view.metersPerPixel>=18.0f);
     MapStore::frameDeadline=0;
-    if(maps.truncated()){validMap=false;screenDirty=true;}  // a partial map is not cached; draw the rest next frame
+    lastFrameCut=maps.truncated();
+    if(lastFrameCut){validMap=false;screenDirty=true;}  // a partial map is not cached; the next frame finishes it
   }
   tft.setTextColor(C_TEXT);tft.setTextSize(1);
   for(uint8_t i=0;i<context.labelCount;++i){const auto &l=context.labels[i];tft.drawString(l.text,l.x,l.y,2);}
@@ -1344,6 +1555,7 @@ void renderMap() {
     }
   }
   hamburgerButton(); roundedButton(48,8,isPortrait()?80:112,gloveControls?44:26,"Search");
+  trails::drawRecordPill();
   drawTrailGuidance();
   // Waiting for GPS is a dialog, shown once per waiting period and closed
   // automatically when a trusted fix arrives. Other camera states stay in the bar.
@@ -1351,9 +1563,10 @@ void renderMap() {
   const bool waitingForGps=cameraWarnings&&(!gpsHasFix||gpsPositionRejected);
   static bool gpsWaitShown=false;
   if(waitingForGps){
-    if(!gpsWaitShown){
+    if(!gpsWaitShown&&minorAlerts){
       gpsWaitShown=true;
-      showAlert(kCameraAlertTitle,"Waiting for a fresh GPS fix.");
+      static const AlertButton waitButtons[]={{"Never show",[](){minorAlerts=false;saveSettings();}},{"Close",nullptr,kAlertPrimary}};
+      showAlert(kCameraAlertTitle,"Waiting for a fresh GPS fix. Camera warnings start once it arrives.",waitButtons,2);
     }
   }else if(gpsWaitShown){
     gpsWaitShown=false;
@@ -1365,7 +1578,7 @@ void renderMap() {
       char message[96];cameraStatus(message,sizeof(message));
       // Below navigation guidance, rather than painting over it in glove mode.
       const int16_t cy=navSession.active()?(gloveControls?144:118):76;
-      tft.fillRoundRect(8,cy,screenWidth()-16,28,6,C_CARD);tft.setTextColor(near?C_ALERT:C_TEXT,C_CARD);drawFittedText(message,16,cy+7,screenWidth()-32,2);
+      drawBar(message,cy,near?C_ALERT:C_TEXT);
     }
   }
   const int16_t size=touchTargetSize(),x=screenWidth()-size-8;
@@ -1373,19 +1586,15 @@ void renderMap() {
   roundedButton(x,y,size,gloveControls?58:38,"+");
   roundedButton(x,y+(gloveControls?64:42),size,gloveControls?58:38,"-");
   locationButton(x-(gloveControls?70:54),y+(gloveControls?64:42),size,gloveControls?58:38);
-  roundedButton(screenWidth()-100,screenHeight()-(gloveControls?60:44),92,gloveControls?56:40,
-      navSession.active()?"End":destination.active?"Navigate":"SOS",navSession.active()?C_ALERT:C_CARD);
-  if(!validMap) {
-    tft.setTextColor(C_ALERT,C_BG);
+  if(mapActionShown())roundedButton(screenWidth()-100,mapActionY(),92,gloveControls?56:40,navSession.active()?"End":"Navigate",navSession.active()?C_ALERT:C_GOOD);
+  // A frame that was only cut off by the time budget is finished next frame; it is not an error.
+  if(!validMap&&!maps.truncated()) {
+    tft.setTextColor(C_ALERT,C_LAND);
     tft.drawCentreString(sdReady?(maps.hasCurrent()?"Map missing or invalid":"No map coverage here"):"No SD card",screenWidth()/2,screenHeight()/2,2);
   }
-  if(notice[0] && (int32_t)(noticeUntil-millis())>0) {
-    const int16_t noticeY=gloveControls?92:76;
-    tft.fillRoundRect(8,noticeY,screenWidth()-16,28,6,C_CARD);
-    tft.setTextColor(C_TEXT,C_CARD);tft.drawCentreString(notice,screenWidth()/2,noticeY+7,2);
-  }
+  if(noticeShown())drawBar(notice,noticeTop(),C_TEXT);
   if(sidebarOpen) drawSidebar();
-  else {tft.setTextColor(C_MUTED,C_BG);tft.drawString("(c) OpenStreetMap",12,screenHeight()-9,1);}
+  else {tft.setTextColor(C_MUTED,C_LAND);tft.drawString("(c) OpenStreetMap",12,screenHeight()-9,1);}
   drawWaypointMove();
   Serial.printf("[MAP] quality=%u cache=%s SD+map=%lu ms overlays=%lu ms\n",mapQuality,cacheHit?"hit":"miss",
                 (unsigned long)baseMapMs,(unsigned long)(millis()-started-baseMapMs));
@@ -1416,7 +1625,7 @@ void renderSettings() {
     uint8_t i=kMapSettingIds[settingsOffset+row];
     if(i==0){
       const int16_t y=50+row*listRowHeight(),left=24,right=screenWidth()-24;
-      tft.fillRoundRect(10,y,screenWidth()-20,listRowHeight()-4,8,C_CARD);
+      cardBox(10,y,screenWidth()-20,listRowHeight()-4,C_CARD);
       char text[48];snprintf(text,sizeof(text),"Quality: %s",MapQuality::name(mapQuality));
       tft.setTextColor(C_TEXT,C_CARD);tft.drawCentreString(text,screenWidth()/2,y+1,2);
       tft.drawString("Fast",left,y+18,1);tft.drawRightString("Full detail",right,y+18,1);
@@ -1456,7 +1665,7 @@ void drawAppSymbol(uint8_t app,int16_t cx,int16_t cy,int16_t size,uint16_t ink){
       tft.fillTriangle(cx,cy-r,cx-r,cy+r,cx,cy+r/2,ink);tft.fillTriangle(cx,cy-r,cx,cy+r/2,cx+r,cy+r,ink);break;
     case 1: // Waypoint pin
       tft.fillCircle(cx,cy-r/3,r*2/3,ink);tft.fillTriangle(cx-r/2,cy,cx+r/2,cy,cx,cy+r,ink);
-      tft.fillCircle(cx,cy-r/3,r/4,theme==2?C_CARD:C_MAJOR_ROAD);break;
+      tft.fillCircle(cx,cy-r/3,r/4,theme==2?C_CARD:C_ACCENT);break;
     case 2: // Compass
       tft.drawCircle(cx,cy,r,ink);tft.fillTriangle(cx,cy-r+3,cx-r/3,cy+r/2,cx+r/3,cy+r/2,ink);break;
     case 3: // GPS / power
@@ -1473,8 +1682,6 @@ void drawAppSymbol(uint8_t app,int16_t cx,int16_t cy,int16_t size,uint16_t ink){
       tft.fillCircle(cx-r,cy+r,4,ink);tft.fillCircle(cx+r,cy-r,4,ink);break;
     case 7: // Bookmark ribbon
       tft.drawRect(cx-r*2/3,cy-r,r*4/3,r*3/2,ink);tft.drawLine(cx-r*2/3,cy+r/2,cx,cy+r/6,ink);tft.drawLine(cx+r*2/3,cy+r/2,cx,cy+r/6,ink);break;
-    case 8: // Emergency
-      tft.fillRect(cx-r/3,cy-r,r*2/3,2*r,ink);tft.fillRect(cx-r,cy-r/3,2*r,r*2/3,ink);break;
     case 9: // Elevation
       tft.drawTriangle(cx-r,cy+r,cx,cy-r,cx+r,cy+r,ink);tft.drawLine(cx-r/3,cy-r/3,cx,cy,ink);tft.drawLine(cx,cy,cx+r/3,cy-r/3,ink);break;
     case 10: // Device chip
@@ -1484,66 +1691,108 @@ void drawAppSymbol(uint8_t app,int16_t cx,int16_t cy,int16_t size,uint16_t ink){
       tft.drawCircle(cx,cy,r,ink);tft.drawLine(cx,cy,cx+r/2,cy-r/2,ink);tft.fillCircle(cx,cy,3,ink);break;
     case 13:
       for(unsigned i=0;i<4;++i)tft.fillRoundRect(cx-r+(i%2)*(r+2),cy-r+(i/2)*(r+2),r-2,r-2,3,ink);break;
-    default: // Future mesh app, local placeholder only
-      tft.drawTriangle(cx,cy-r,cx-r,cy+r,cx+r,cy+r,ink);
-      tft.fillCircle(cx,cy-r,4,ink);tft.fillCircle(cx-r,cy+r,4,ink);tft.fillCircle(cx+r,cy+r,4,ink);break;
+    case 16: // Workout: dumbbell
+      tft.fillRect(cx-r,cy-2,2*r,4,ink);
+      tft.fillRoundRect(cx-r,cy-r*2/3,r/3,r*4/3,2,ink);tft.fillRoundRect(cx+r-r/3,cy-r*2/3,r/3,r*4/3,2,ink);
+      tft.fillRoundRect(cx-r+r/3+2,cy-r/2,r/4,r,2,ink);tft.fillRoundRect(cx+r-r/3-2-r/4,cy-r/2,r/4,r,2,ink);break;
+    case 15: // Calculator: body, display and four keys
+      tft.fillRoundRect(cx-r*3/4,cy-r,r*3/2,r*2,4,ink);tft.fillRect(cx-r/2,cy-r*3/4,r,r/3,theme==2?C_CARD:C_BLUE);
+      for(int row=0;row<2;++row)for(int col=0;col<2;++col)tft.fillRect(cx-r/2+col*(r/2+2),cy-r/6+row*(r/2+2),r/2-1,r/3,theme==2?C_CARD:C_BLUE);break;
+    case 17: // Trails: a pine tree
+      tft.fillTriangle(cx,cy-r,cx-r*2/3,cy,cx+r*2/3,cy,ink);tft.fillTriangle(cx,cy-r/3,cx-r,cy+r*2/3,cx+r,cy+r*2/3,ink);tft.fillRect(cx-2,cy+r*2/3,4,r/3+2,ink);break;
+    case 14: // Assistant: speech bubble with three dots
+      tft.fillRoundRect(cx-r,cy-r,2*r,r*3/2,r/3,ink);tft.fillTriangle(cx-r/2,cy+r/2-1,cx-r/4,cy+r/2-1,cx-r/2-r/4,cy+r,ink);
+      for(int d=-1;d<=1;++d)tft.fillCircle(cx+d*(r/2),cy-r/5,max(1,r/8),theme==2?C_CARD:C_BLUE);break;
+    case 18: // Meshtastic mark
+      meshui::drawLogo(cx-size*3/10,cy-size/5,size*2/5,max(1.6f,size/20.0f),ink);break;
+    default: break;
   }
 }
 #include "AppShellUI.h"
-void renderHome(){renderLauncher(false);}
 void drivingMetric(int x,int y,int w,int h,const char *label,const char *value){
-  tft.fillRoundRect(x,y,w,h,10,C_CARD);tft.setTextColor(C_MUTED,C_CARD);
+  cardBox(x,y,w,h,C_CARD);tft.setTextColor(C_MUTED,C_CARD);
   drawFittedText(label,x+12,y+10,w-24,2);
   tft.setTextColor(C_TEXT,C_CARD);drawFittedText(value,x+12,y+min(38,h/2),w-24,4);
 }
 #include "DriveToolsUI.h"
+#include "WeatherUI.h"
+#include "OnlineUI.h"
+#include "MapDownloadUI.h"
+#include "ChatUI.h"
+#include "MathUI.h"
+#include "WorkoutCore.h"
+#include "TrailsCore.h"
+#include "CardWriter.h"
+#include "BikeHooks.h"
+#include "WorkoutUI.h"
+#include "TrailsUI.h"
+#include "BikeApp.h"
+#include "HelpUI.h"
+#include "DrivingMap.h"
 void renderDriving(){
   const DrivingDashboard::Layout layout{screenWidth(),screenHeight()};
   const int w=layout.width,top=layout.top(),body=layout.contentHeight(),footer=layout.footer();
-  static const char *names[]={"Speed","Cameras","Trip","Radar","Ahead","My dash"};
-  tft.fillScreen(C_BG);roundedButton(8,8,68,36,"Home");
-  tft.setTextColor(C_TEXT,C_BG);tft.drawCentreString(names[drivingScreen],w/2,18,2);
-  if(drivingScreen==2)roundedButton(80,8,60,36,tripResetUntil&&(int32_t)(tripResetUntil-millis())>0?"Again":"Reset");
-  roundedButton(w-86,8,78,36,"Tools");
+  tft.fillScreen(C_BG);
+  if(drivingScreen==DrivingMap::kScreen&&!isPortrait())drivingScreen=0;  // the map tab is portrait only
+  // Top row: Home, Map, camera sound, Tools. The screens are chosen with the tabs along the bottom.
+  roundedButton(8,8,60,36,"Home");roundedButton(72,8,52,36,"Map");
+  roundedButton(128,8,70,36,cameraSound?"Sound on":"Muted",cameraSound?C_CARD:C_ALERT);
+  roundedButton(w-72,8,64,36,"Tools");
   const bool live=gpsHasFix&&!gpsPositionRejected;
   char text[112],value[48];const float kmph=live?freshGpsSpeedKmph():NAN;
   if(drivingScreen==0){
-    const int speedHeight=body*2/3;
-    tft.fillRoundRect(8,top,w-16,speedHeight,12,C_CARD);tft.setTextColor(live?C_BLUE:C_MUTED,C_CARD);
+    // Big speed card with the mapped limit as a road sign, then three small facts, then camera status.
+    const int speedHeight=body*55/100;
+    cardBox(8,top,w-16,speedHeight,C_CARD);
+    if(driveSpeedWarning.over)tft.fillRoundRect(8,top,w-16,6,3,C_ALERT);
+    tft.setTextColor(C_MUTED,C_CARD);tft.drawString("SPEED",20,top+12,1);
+    tft.setTextColor(live?(driveSpeedWarning.over?C_ALERT:C_BLUE):C_MUTED);  // no background: it would cover the card edge in landscape
     if(isfinite(kmph))snprintf(value,sizeof(value),"%.0f",imperialUnits?kmph/1.609344f:kmph);else snprintf(value,sizeof(value),"--");
-    tft.setTextSize(3);tft.drawCentreString(value,w/2,top+(speedHeight-104)/2,4);tft.setTextSize(1);
-    tft.drawCentreString(imperialUnits?"MPH":"KM/H",w/2,top+speedHeight-25,2);
-    char limit[32];driveSpeedText(driveCurrentLimit(),limit,sizeof(limit));
-    tft.setTextColor(driveSpeedWarning.over?C_ALERT:C_MUTED,C_CARD);
-    char limitLabel[48];snprintf(limitLabel,sizeof(limitLabel),"Limit %s",limit);drawFittedText(limitLabel,w-108,top+speedHeight-24,88,1);
-    drawFittedText(driveProfiles.name(),20,top+speedHeight-24,80,1);
-    cameraStatus(text,sizeof(text));
-    const int y=top+speedHeight+8;
-    tft.fillRoundRect(8,y,w-16,footer-y-8,10,C_CARD);tft.setTextColor(C_TEXT,C_CARD);
-    drawFittedText(text,20,y+10,w-40,2);
+    tft.setTextSize(3);tft.drawCentreString(value,w/2-14,top+(speedHeight-104)/2+4,4);tft.setTextSize(1);
+    tft.setTextColor(C_MUTED,C_CARD);tft.drawCentreString(imperialUnits?"MPH":"KM/H",w/2-14,top+speedHeight-24,2);
+    const float limitKmph=driveCurrentLimit();
+    {const int sx=w-48,sy=top+38;
+      tft.fillCircle(sx,sy,27,0xF800);tft.fillCircle(sx,sy,21,0xFFFF);
+      char sign[12];if(isfinite(limitKmph))snprintf(sign,sizeof(sign),"%.0f",imperialUnits?limitKmph/1.609344f:limitKmph);else snprintf(sign,sizeof(sign),"--");
+      tft.setTextColor(0x0000,0xFFFF);tft.drawCentreString(sign,sx,sy-8,2);
+      tft.setTextColor(C_MUTED,C_CARD);tft.drawCentreString("limit",sx,sy+31,1);}
+    const int chipY=top+speedHeight+8,chipW=(w-16-16)/3,chipH=46;
+    static const char *dirs[]={"N","NE","E","SE","S","SW","W","NW"};
     const float course=live?freshGpsCourseDegrees():NAN;
-    if(isfinite(course)&&isfinite(kmph)&&kmph>=3)snprintf(text,sizeof(text),"GPS course %.0f deg",course);
-    else snprintf(text,sizeof(text),"%s",live?"Course unavailable / stationary":"GPS unavailable - live values paused");
-    tft.setTextColor(C_MUTED,C_CARD);drawFittedText(text,20,y+32,w-40,1);
+    char heading[16];if(isfinite(course)&&isfinite(kmph)&&kmph>=3)snprintf(heading,sizeof(heading),"%s %.0f",dirs[(int)((course+22.5f)/45.0f)&7],course);else snprintf(heading,sizeof(heading),"--");
+    char sats[16];if(gpsNavigation.satellites()>=0)snprintf(sats,sizeof(sats),"%d",gpsNavigation.satellites());else snprintf(sats,sizeof(sats),"--");
+    const char *chipLabel[3]={"Heading","Profile","Satellites"};const char *chipValue[3]={heading,driveProfiles.name(),sats};
+    for(int i=0;i<3;++i){
+      const int cx=8+i*(chipW+8);
+      cardBox(cx,chipY,chipW,chipH,C_CARD);
+      tft.setTextColor(C_MUTED,C_CARD);tft.drawString(chipLabel[i],cx+10,chipY+7,1);
+      tft.setTextColor(C_TEXT,C_CARD);drawFittedText(chipValue[i],cx+10,chipY+22,chipW-16,2);
+    }
+    cameraStatus(text,sizeof(text));
+    const int y=chipY+chipH+8;
+    if(footer-y-8>=34){
+      cardBox(8,y,w-16,footer-y-8,C_CARD);tft.setTextColor(C_TEXT,C_CARD);
+      drawFittedText(text,20,y+(footer-y-8-16)/2,w-40,2);
+    }
   }else if(drivingScreen==1){
     cameraStatus(text,sizeof(text));tft.setTextColor(C_MUTED,C_BG);drawFittedText(text,12,top,w-24,2);
     const int cardHeight=(body-32)/2;
     for(unsigned type=0;type<2;++type){
       const int y=top+28+type*(cardHeight+4);int index=-1;
       if(live&&cameraWarnings&&cameraAlerts.available)for(unsigned i=0;i<cameraAlerts.count;++i)if(cameraAlerts.visible[i].speed==(type!=0)&&(index<0||cameraAlerts.meters[i]<cameraAlerts.meters[index]))index=i;
-      tft.fillRoundRect(8,y,w-16,cardHeight,10,C_CARD);tft.setTextColor(type?C_BLUE:C_ALERT,C_CARD);
+      cardBox(8,y,w-16,cardHeight,C_CARD);tft.setTextColor(type?C_BLUE:C_ALERT,C_CARD);
       drawFittedText(type?"Speed camera":"ALPR camera",20,y+8,w-40,2);
       if(index>=0)formatDistance(cameraAlerts.meters[index],value,sizeof(value));else snprintf(value,sizeof(value),"--");
       tft.setTextColor(C_TEXT,C_CARD);drawFittedText(value,20,y+30,w-40,cardHeight<76?2:4);
       tft.setTextColor(C_MUTED,C_CARD);drawFittedText(index>=0?cameraAlerts.visible[index].name:"No location in nearby loaded data",20,y+cardHeight-20,w-40,1);
     }
   }else if(drivingScreen==2){
-    const int cw=layout.columnWidth(),ch=(body-30)/2;
+    const int cw=layout.columnWidth(),ch=(body-48)/2;
     formatDistance(drivingTrip.meters,value,sizeof(value));drivingMetric(8,top,cw,ch,"Trip distance",value);
     const float average=drivingTrip.averageKmph();
-    if(isfinite(average))snprintf(value,sizeof(value),"%.1f %s",imperialUnits?average/1.609344f:average,imperialUnits?"mph":"km/h");else snprintf(value,sizeof(value),"--");
+    if(isfinite(average))formatSpeed(average,value,sizeof(value));else snprintf(value,sizeof(value),"--");
     drivingMetric(16+cw,top,cw,ch,"Moving average",value);
-    snprintf(value,sizeof(value),"%.0f %s",imperialUnits?drivingTrip.peakKmph/1.609344f:drivingTrip.peakKmph,imperialUnits?"mph":"km/h");
+    formatSpeed(drivingTrip.peakKmph,value,sizeof(value));
     drivingMetric(8,top+ch+6,cw,ch,"Peak speed",value);
     const uint64_t seconds=drivingTrip.movingMs/1000;
     snprintf(value,sizeof(value),"%lu:%02lu",(unsigned long)(seconds/3600),(unsigned long)((seconds/60)%60));
@@ -1552,11 +1801,13 @@ void renderDriving(){
     if(near){
       cameraStatus(text,sizeof(text));tft.fillRoundRect(8,footer-24,w-16,20,5,C_ALERT);
       tft.setTextColor(0xFFFF,C_ALERT);drawFittedText(text,16,footer-22,w-32,2);
-    }else{tft.setTextColor(C_MUTED,C_BG);drawFittedText("GPS speed estimates / this power session",12,footer-20,w-24,1);}
-  }else renderDriveExtension(drivingScreen,layout);
-  const int bw=(w-16)/4;
-  roundedButton(8,footer,bw-4,48,"Prev");roundedButton(8+bw,footer,bw-4,48,"Map");
-  roundedButton(8+2*bw,footer,bw-4,48,cameraSound?"Mute":"Sound");roundedButton(8+3*bw,footer,bw-4,48,"Next");
+    }else{
+      roundedButton(8,footer-40,w-16,34,"Reset trip");
+    }
+  }else if(drivingScreen==DrivingMap::kScreen)DrivingMap::render(w,top,footer);
+  else renderDriveExtension(drivingScreen,layout);
+  // Tabs: one per enabled screen (Settings > Driving tools > favorites decides which). Portrait adds the map tab, as icons.
+  DrivingMap::drawTabs(w,footer);
 }
 void renderNavigate(){
   pageHeader("Navigation");
@@ -1568,179 +1819,22 @@ void renderNavigate(){
   tft.setTextColor(C_TEXT,C_BG);drawFittedText(destination.active?destination.name:"Choose a recorded route",16,50,screenWidth()-32);
   const char *modes[]={"Driving (offline roads)","Walking (roads / paths)","Follow /routes/active.gpx","Breadcrumb backtrack"};
   const int16_t rowHeight=min((int16_t)50,(int16_t)((screenHeight()-158)/4));
-  for(uint8_t i=0;i<4;++i){char text[64];snprintf(text,sizeof(text),"%s %s",(uint8_t)pendingNavMode==i?"*":" ",modes[i]);roundedButton(12,78+i*rowHeight,screenWidth()-24,rowHeight-4,text);}
+  for(uint8_t i=0;i<4;++i){choiceRow(12,78+i*rowHeight,screenWidth()-24,rowHeight-4,modes[i],(uint8_t)pendingNavMode==i);}
   tft.setTextColor(C_MUTED,C_BG);drawFittedText("Offline data can be incomplete. Follow signs.",12,screenHeight()-86,screenWidth()-24,1);
   roundedButton(12,screenHeight()-62,screenWidth()-24,48,navSession.active()?"End navigation":"Navigate",navSession.active()?C_ALERT:C_GOOD);
 }
-constexpr uint8_t kMeshHubCount=7,kMeshSettingCount=5;
-const char *meshLinkLabel(){switch(meshClient.link()){
-  case MeshtasticClient::Link::Ready:return "Connected to radio API";
-  case MeshtasticClient::Link::Syncing:return "Synchronizing radio API";
-  case MeshtasticClient::Link::NoRadio:return "No radio API response";
-  default:return "Radio link off";
-}}
-void meshName(uint32_t id,char *text,size_t size){
-  if(id==MeshtasticClient::Broadcast){snprintf(text,size,"Everyone on channel");return;}
-  const auto *node=meshClient.findNode(id);
-  if(node&&node->name[0])snprintf(text,size,"%s",node->name);
-  else snprintf(text,size,"!%08lx",(unsigned long)id);
-}
-void meshTime(uint32_t epoch,char *text,size_t size){
-  if(epoch<1577836800UL){snprintf(text,size,"Time not provided");return;}
-  const time_t local=(time_t)epoch+utcOffsetMinutes*60;struct tm tm{};
-  if(!gmtime_r(&local,&tm)){snprintf(text,size,"Time unavailable");return;}
-  snprintf(text,size,"%04d-%02d-%02d %02d:%02d local",tm.tm_year+1900,tm.tm_mon+1,tm.tm_mday,tm.tm_hour,tm.tm_min);
-}
-void meshBody(const char *text,int16_t x,int16_t y,int16_t width,uint8_t maxLines){
-  const char *p=text;
-  for(uint8_t row=0;row<maxLines&&*p;++row){
-    char line[240]{};size_t used=0;
-    while(*p&&used+4<sizeof(line)){
-      const uint8_t b=(uint8_t)*p;const uint8_t n=b>=0xf0?4:b>=0xe0?3:b>=0xc0?2:1;
-      const size_t remaining=strlen(p);if(n>remaining){++p;continue;}
-      memcpy(line+used,p,n);line[used+n]=0;
-      if(used&&tft.textWidth(line,2)>width){line[used]=0;break;}
-      used+=n;p+=n;
-    }
-    if(row+1==maxLines&&*p){snprintf(line+used,sizeof(line)-used,"...");drawFittedText(line,x,y+row*20,width);}
-    else tft.drawString(line,x,y+row*20,2);
-  }
-}
-void renderRadio(){
-  pageHeader("Meshtastic");
-  if(!CONFIG_MESH_EXTERNAL_NODE_ENABLED){
-    tft.setTextColor(C_TEXT,C_BG);
-    drawFittedText("External radio client disabled",16,64,screenWidth()-32);
-    tft.setTextColor(C_MUTED,C_BG);
-    drawFittedText("Enable the UART client in config.h",16,99,screenWidth()-32);
-    drawFittedText("Requires a separate Meshtastic node",16,131,screenWidth()-32);
-    drawFittedText("No radio initialized or transmitting",16,163,screenWidth()-32);
-    drawFittedText("Maps and GPS remain available.",16,202,screenWidth()-32);
-    return;
-  }
-  for(uint8_t row=0;row<listPageSize()&&listOffset+row<kMeshHubCount;++row){
-    const uint8_t i=listOffset+row;char label[90];
-    switch(i){
-      case 0:snprintf(label,sizeof(label),"%s: %s",meshPortOpen?"Disconnect":"Connect",meshLinkLabel());break;
-      case 1:snprintf(label,sizeof(label),"Messages: %u (%u unread)",meshClient.messageCount(),meshClient.unreadCount());break;
-      case 2:snprintf(label,sizeof(label),"Compose message");break;
-      case 3:snprintf(label,sizeof(label),"Node reports: %u",meshClient.nodeCount());break;
-      case 4:snprintf(label,sizeof(label),"Share GPS coordinates (review first)");break;
-      case 5:snprintf(label,sizeof(label),"Choose channel: %u",meshChannel);break;
-      default:snprintf(label,sizeof(label),"Radio connection / privacy settings");break;
-    }roundedButton(10,50+row*listRowHeight(),screenWidth()-20,listRowHeight()-4,label);
-  }listPager(listOffset,kMeshHubCount);
-  tft.setTextColor(C_MUTED,C_BG);drawFittedText("Needs a separate node running Meshtastic.",12,screenHeight()-65,screenWidth()-24,1);
-}
-void renderRadioConnect(){
-  pageHeader("Before connecting");char text[92];
-  tft.setTextColor(C_TEXT,C_BG);
-  drawFittedText("Configure the node BEFORE wiring",12,57,screenWidth()-24);
-  tft.setTextColor(C_ALERT,C_BG);
-  drawFittedText("PROTO mode only - not SIMPLE / TEXTMSG",12,88,screenWidth()-24,1);
-  tft.setTextColor(C_MUTED,C_BG);
-  drawFittedText("Wrong mode can broadcast UART/boot bytes.",12,110,screenWidth()-24,1);
-  snprintf(text,sizeof(text),"ESP RX%d <- radio TX / ESP TX%d -> radio RX",meshRxPin,meshTxPin);
-  drawFittedText(text,12,141,screenWidth()-24,1);
-  snprintf(text,sizeof(text),"3.3V signals, common GND, %lu baud",(unsigned long)meshBaud);
-  drawFittedText(text,12,164,screenWidth()-24,1);
-  drawFittedText("The node controls its own LoRa settings.",12,195,screenWidth()-24,1);
-  roundedButton(12,screenHeight()-58,screenWidth()-24,48,"Connect - PROTO configured",C_GOOD);
-}
-void renderRadioInbox(){
-  pageHeader("Messages");memset(meshMessageRows,0,sizeof(meshMessageRows));
-  for(uint8_t row=0;row<listPageSize()&&listOffset+row<meshClient.messageCount();++row){
-    const auto &m=*meshClient.message(listOffset+row);meshMessageRows[listOffset+row]=m.uid;
-    const int16_t y=50+row*listRowHeight();char name[48],label[80];meshName(m.outgoing?m.to:m.from,name,sizeof(name));
-    snprintf(label,sizeof(label),"%s%s %s",m.unread?"* ":"",m.outgoing?"To":"From",name);
-    tft.fillRoundRect(10,y,screenWidth()-20,listRowHeight()-4,8,C_CARD);
-    tft.setTextColor(m.unread?C_BLUE:C_TEXT,C_CARD);drawFittedText(label,18,y+3,screenWidth()-36);
-    tft.setTextColor(C_MUTED,C_CARD);drawFittedText(m.text,18,y+24,screenWidth()-36,1);
-  }
-  if(!meshClient.messageCount()){tft.setTextColor(C_MUTED,C_BG);drawFittedText("No messages in the local inbox.",16,72,screenWidth()-32);}
-  listPager(listOffset,meshClient.messageCount());
-}
-void renderRadioMessage(){
-  pageHeader("Message");const auto *m=meshClient.findMessage(meshSelectedMessage);
-  if(!m){tft.setTextColor(C_MUTED,C_BG);drawFittedText("Message no longer in the bounded inbox.",12,60,screenWidth()-24);return;}
-  char text[96],name[48],date[48];meshName(m->outgoing?m->to:m->from,name,sizeof(name));
-  snprintf(text,sizeof(text),"%s %s / channel %u",m->outgoing?"To":"From",name,m->channel);
-  tft.setTextColor(C_TEXT,C_BG);drawFittedText(text,12,50,screenWidth()-24);
-  meshTime(m->time,date,sizeof(date));tft.setTextColor(C_MUTED,C_BG);drawFittedText(date,12,74,screenWidth()-24,1);
-  snprintf(text,sizeof(text),"%s%s",MeshtasticClient::deliveryLabel(m->delivery),m->reason?" (radio error)":"");
-  drawFittedText(text,12,94,screenWidth()-24,1);tft.setTextColor(C_TEXT,C_BG);
-  meshBody(m->text,12,120,screenWidth()-24,(screenHeight()-188)/20);
-  roundedButton(12,screenHeight()-58,screenWidth()-24,48,"Reply (review before send)");
-}
-void renderRadioNodes(){
-  pageHeader("Node reports");memset(meshNodeRows,0,sizeof(meshNodeRows));
-  for(uint8_t row=0;row<listPageSize()&&listOffset+row<meshClient.nodeCount();++row){
-    const auto &node=*meshClient.node(listOffset+row);meshNodeRows[listOffset+row]=node.id;
-    char name[48],label[88];meshName(node.id,name,sizeof(name));snprintf(label,sizeof(label),"%s%s",name,node.hasPosition?" / reported position":"");
-    roundedButton(10,50+row*listRowHeight(),screenWidth()-20,listRowHeight()-4,label);
-  }
-  if(!meshClient.nodeCount()){tft.setTextColor(C_MUTED,C_BG);drawFittedText("Connect a radio to read its node database.",12,65,screenWidth()-24);}
-  listPager(listOffset,meshClient.nodeCount());
-}
-void renderRadioNode(){
-  pageHeader("Node report");const auto *node=meshClient.findNode(meshSelectedNode);
-  if(!node){tft.setTextColor(C_MUTED,C_BG);drawFittedText("Node no longer in the bounded cache.",12,60,screenWidth()-24);return;}
-  char name[48],text[90];meshName(node->id,name,sizeof(name));tft.setTextColor(C_TEXT,C_BG);drawFittedText(name,12,50,screenWidth()-24);
-  snprintf(text,sizeof(text),"Node !%08lx",(unsigned long)node->id);drawFittedText(text,12,80,screenWidth()-24);
-  tft.setTextColor(C_MUTED,C_BG);tft.drawString("Reported location (not live GPS)",12,110,1);
-  if(node->hasPosition)snprintf(text,sizeof(text),"%.6f, %.6f",node->point.latE6/1000000.0,node->point.lonE6/1000000.0);
-  else snprintf(text,sizeof(text),"No usable reported coordinates");
-  tft.setTextColor(C_TEXT,C_BG);drawFittedText(text,12,126,screenWidth()-24);
-  meshTime(node->positionTime,text,sizeof(text));tft.setTextColor(C_MUTED,C_BG);drawFittedText(text,12,155,screenWidth()-24,1);
-  drawFittedText("Reports can be old or inaccurate; verify identity.",12,180,screenWidth()-24,1);
-  roundedButton(12,screenHeight()-108,screenWidth()-24,44,"Preview reported position on map");
-  roundedButton(12,screenHeight()-58,screenWidth()-24,48,"Write message to this node");
-}
-void renderRadioSettings(){
-  pageHeader("Radio settings");
-  for(uint8_t row=0;row<listPageSize()&&settingsOffset+row<kMeshSettingCount;++row){
-    const uint8_t i=settingsOffset+row;const int16_t y=50+row*listRowHeight();char label[96];
-    if(i==3){toggleRow(y,"Save chats on SD (plain)",meshSaveHistory);continue;}
-    if(i==0)snprintf(label,sizeof(label),"ESP RX <- Radio TX: GPIO%d",meshRxPin);
-    else if(i==1)snprintf(label,sizeof(label),"ESP TX -> Radio RX: GPIO%d",meshTxPin);
-    else if(i==2)snprintf(label,sizeof(label),"UART baud: %lu",(unsigned long)meshBaud);
-    else snprintf(label,sizeof(label),"RX drops %lu / bad frames %lu",(unsigned long)meshClient.droppedFrames(),(unsigned long)meshClient.malformedFrames());
-    roundedButton(10,y,screenWidth()-20,listRowHeight()-4,label);
-  }listPager(settingsOffset,kMeshSettingCount);
-  tft.setTextColor(C_MUTED,C_BG);drawFittedText("Radio UART stays off until Connect is pressed.",12,screenHeight()-65,screenWidth()-24,1);
-}
-void renderRadioChannels(){
-  pageHeader("Radio channels");
-  for(uint8_t row=0;row<listPageSize()&&listOffset+row<8;++row){
-    const uint8_t i=listOffset+row;const auto &c=meshClient.channel(i);char text[90];
-    snprintf(text,sizeof(text),"%s[%u] %s%s",i==meshChannel?"* ":"",i,c.known?c.name:"Not reported",c.known&&!c.enabled?" (disabled)":"");
-    roundedButton(10,50+row*listRowHeight(),screenWidth()-20,listRowHeight()-4,text);
-  }listPager(listOffset,8);
-}
-void renderRadioConfirm(){
-  pageHeader("Review message");char name[48],text[96];meshName(meshRecipient,name,sizeof(name));
-  tft.setTextColor(C_TEXT,C_BG);snprintf(text,sizeof(text),"To: %s",name);drawFittedText(text,12,50,screenWidth()-24);
-  snprintf(text,sizeof(text),"Channel %u: %s",meshChannel,meshClient.channel(meshChannel).known?meshClient.channel(meshChannel).name:"connect radio to verify");
-  tft.setTextColor(C_MUTED,C_BG);drawFittedText(text,12,78,screenWidth()-24,1);
-  drawFittedText("May be forwarded. Delivery is not guaranteed.",12,98,screenWidth()-24,1);
-  tft.setTextColor(C_TEXT,C_BG);meshBody(meshDraft[0]?meshDraft:"Tap Edit to write a message.",12,124,screenWidth()-24,(screenHeight()-208)/20);
-  tft.setTextColor(C_MUTED,C_BG);drawFittedText(meshLinkLabel(),12,screenHeight()-85,screenWidth()-24,1);
-  const int16_t w=(screenWidth()-48)/4;
-  roundedButton(12,screenHeight()-58,w,48,"Edit");roundedButton(20+w,screenHeight()-58,w,48,"Channel");
-  roundedButton(28+2*w,screenHeight()-58,w,48,"Clear");roundedButton(36+3*w,screenHeight()-58,w,48,"Send",C_GOOD);
-}
+#include "MeshApp.h"
 void renderOptions(){
-  pageHeader(optionKind>=UiOptions::Kind::GpsSource?"GPS options":optionKind==UiOptions::Kind::LocalTime?"UTC region / offset":"Choose option");
+  pageHeader(optionKind>=UiOptions::Kind::GpsBaud?"GPS options":optionKind==UiOptions::Kind::LocalTime?"UTC region / offset":optionKind==UiOptions::Kind::Keyboard?"Keyboard":"Choose option");
   const int selected=optionKind==UiOptions::Kind::Orientation?screenRotation:
-      optionKind==UiOptions::Kind::Units?imperialUnits:optionKind==UiOptions::Kind::Theme?theme:
-      optionKind==UiOptions::Kind::GpsSource?gpsViaGateway:optionKind==UiOptions::Kind::GpsBaud?gpsPreferredBaud:optionKind==UiOptions::Kind::GpsReceiverBaud?gpsReceiverBaud:
+      optionKind==UiOptions::Kind::Units?imperialUnits:optionKind==UiOptions::Kind::Theme?theme:optionKind==UiOptions::Kind::Keyboard?keyboardLayout:
+      optionKind==UiOptions::Kind::GpsBaud?gpsPreferredBaud:optionKind==UiOptions::Kind::GpsReceiverBaud?gpsReceiverBaud:
       optionKind==UiOptions::Kind::GpsRate?gpsRequestedHz:optionKind==UiOptions::Kind::GpsGnss?gpsGnss:
-      optionKind==UiOptions::Kind::GpsPower?gpsPower:optionKind==UiOptions::Kind::MeshBaud?meshBaud:optionKind==UiOptions::Kind::Volume?voiceVolume:utcOffsetMinutes;
+      optionKind==UiOptions::Kind::GpsPower?gpsPower:optionKind==UiOptions::Kind::Volume?voiceVolume:utcOffsetMinutes;
   for(uint8_t row=0;row<listPageSize()&&optionOffset+row<UiOptions::count(optionKind);++row){
-    const uint8_t index=optionOffset+row;char text[90],label[80];
+    const uint8_t index=optionOffset+row;char label[80];
     UiOptions::label(optionKind,index,label,sizeof(label));
-    snprintf(text,sizeof(text),"%s %s",UiOptions::value(optionKind,index)==selected?"*":" ",label);
-    roundedButton(10,50+row*listRowHeight(),screenWidth()-20,listRowHeight()-4,text);
+    choiceRow(10,50+row*listRowHeight(),screenWidth()-20,listRowHeight()-4,label,UiOptions::value(optionKind,index)==selected);
   }
   listPager(optionOffset,UiOptions::count(optionKind));
   if(optionKind==UiOptions::Kind::LocalTime){
@@ -1757,7 +1851,9 @@ void setManualTheme(uint8_t index){
 // First-boot setup. Runs once, when flash has no "setupDone" key. Each step is
 // one tap: the answer applies at once and the next step opens. Skip keeps the
 // values in effect. Every answer stays editable in Settings.
-constexpr uint8_t kSetupStepCount=8;
+constexpr uint8_t kSetupStepCount=9;
+constexpr uint8_t kSetupKeyboardStep=8;  // a dropdown: the row opens the list, a choice closes it
+bool setupListOpen=false;
 constexpr uint8_t kSetupZoneCount=4;
 struct SetupZone{int16_t standardMinutes;const char *name;};
 constexpr SetupZone kSetupZones[kSetupZoneCount]={{-480,"Pacific"},{-420,"Mountain"},{-360,"Central"},{-300,"Eastern"}};
@@ -1766,7 +1862,7 @@ uint8_t setupZone=0;
 bool setupDaylight=false;
 
 void beginSetup(){
-  page=Page::Setup;setupStep=0;setupZone=0;setupDaylight=false;
+  page=Page::Setup;setupStep=0;setupListOpen=false;setupZone=0;setupDaylight=false;
   sidebarOpen=false;
   for(uint8_t z=0;z<kSetupZoneCount;++z){
     if(utcOffsetMinutes==kSetupZones[z].standardMinutes){setupZone=z;break;}
@@ -1782,22 +1878,27 @@ void finishSetup(bool completed){
 }
 void setupQuestion(uint8_t step,char *out,size_t size){
   static const char *questions[kSetupStepCount]={"Distance and speed units","Display theme","Clock format",
-    "Time zone","Is daylight saving time in effect?",nullptr,"Camera warnings","Touch controls"};
+    "Time zone","Is daylight saving time in effect?",nullptr,"Camera warnings","Touch controls","Keyboard layout"};
   if(step==5){snprintf(out,size,"Is GPS TX wired to GPIO %d?",gpsRxPin);return;}
   snprintf(out,size,"%s",questions[step]);
 }
 uint8_t setupRowCount(uint8_t step){
-  return step==1?3:step==3?kSetupZoneCount:2;
+  return step==kSetupKeyboardStep?(setupListOpen?4:2):step==1?3:step==3?kSetupZoneCount:2;
 }
 void setupLabel(uint8_t step,uint8_t row,char *out,size_t size){
   switch(step){
-    case 0:UiOptions::label(UiOptions::Kind::Units,row,out,size);return;
+    case 0:snprintf(out,size,"%s",row?"Imperial (miles, feet, mph)":"Metric (km, meters, km/h)");return;
     case 1:UiOptions::label(UiOptions::Kind::Theme,row,out,size);return;
     case 2:snprintf(out,size,"%s",row?"24-hour (14:30)":"12-hour (2:30 PM)");return;
     case 3:UiOptions::timeLabel(kSetupZones[row].standardMinutes,kSetupZones[row].name,out,size);return;
     case 4:snprintf(out,size,"%s",row?"Yes, add one hour":"No");return;
     case 5:snprintf(out,size,"%s",row?"No, set pin in GPS settings":"Yes");return;
     case 6:snprintf(out,size,"%s",row?"Off":"On");return;
+    case kSetupKeyboardStep:
+      if(row==0){char name[16];UiOptions::label(UiOptions::Kind::Keyboard,keyboardLayout,name,sizeof(name));snprintf(out,size,"%s",name);}
+      else if(setupListOpen)UiOptions::label(UiOptions::Kind::Keyboard,row-1,out,size);
+      else snprintf(out,size,"Finish");
+      return;
     default:snprintf(out,size,"%s",row?"Glove mode (larger)":"Standard");return;
   }
 }
@@ -1810,6 +1911,7 @@ bool setupSelected(uint8_t step,uint8_t row){
     case 4:return setupDaylight==(row==1);
     case 6:return cameraWarnings==(row==0);
     case 7:return gloveControls==(row==1);
+    case kSetupKeyboardStep:return setupListOpen&&row&&keyboardLayout==row-1;
     default:return false;
   }
 }
@@ -1823,16 +1925,19 @@ void setupAnswer(uint8_t step,uint8_t row){
     case 5:if(row==1)showNotice("Set the GPS pin in GPS settings");break;
     case 6:cameraWarnings=row==0;break;
     case 7:gloveControls=row==1;break;
+    case kSetupKeyboardStep:if(setupListOpen&&row)keyboardLayout=row-1;break;
   }
   utcOffsetMinutes=kSetupZones[setupZone].standardMinutes+(setupDaylight?60:0);
 }
 void setupRowRect(uint8_t row,uint8_t rows,int16_t &x,int16_t &y,int16_t &w,int16_t &h){
   const int16_t gap=6;
   h=listRowHeight()-4;
-  if(rows==4){
+  if(rows==4&&setupStep!=kSetupKeyboardStep){
     w=(screenWidth()-30)/2;x=10+(row%2)*(w+10);y=84+(row/2)*(h+gap);
   }else{
-    w=screenWidth()-20;x=10;y=84+row*(h+gap);
+    w=screenWidth()-20;x=10;
+    if(rows==4)h=min<int16_t>(h,(screenHeight()-58-84-4*gap)/4);  // the open list also fits in landscape
+    y=84+row*(h+gap);
   }
 }
 // The GPS pin question is skipped when a receiver is already reporting.
@@ -1856,10 +1961,11 @@ void renderSetup(){
   const uint8_t rows=setupRowCount(setupStep);
   for(uint8_t row=0;row<rows;++row){
     int16_t x,y,w,h;setupRowRect(row,rows,x,y,w,h);
-    char label[80],full[96];
+    char label[80];
     setupLabel(setupStep,row,label,sizeof(label));
-    snprintf(full,sizeof(full),"%s %s",setupSelected(setupStep,row)?"*":" ",label);
-    roundedButton(x,y,w,h,full);
+    const bool finish=setupStep==kSetupKeyboardStep&&row==1&&!setupListOpen;
+    roundedButton(x,y,w,h,label,finish?C_GOOD:setupSelected(setupStep,row)?C_BLUE:C_CARD);
+    if(setupStep==kSetupKeyboardStep&&row==0)tft.fillTriangle(x+w-28,y+h/2-3,x+w-14,y+h/2-3,x+w-21,y+h/2+5,C_MUTED);
   }
   const int16_t bottom=screenHeight()-58,w2=(screenWidth()-30)/2;
   if(setupStep>0)roundedButton(10,bottom,w2,48,"Back");
@@ -1870,6 +1976,7 @@ void handleSetupTouch(uint16_t x,uint16_t y){
   const int16_t bottom=screenHeight()-58,w2=(screenWidth()-30)/2;
   if(y>=bottom&&y<bottom+48){
     if(x>=10&&x<10+w2){
+      setupListOpen=false;
       if(setupStep>0){--setupStep;if(setupStepSkipped(setupStep)&&setupStep>0)--setupStep;screenDirty=true;}
     }
     else if(x>=screenWidth()-10-w2)finishSetup(false);
@@ -1877,7 +1984,12 @@ void handleSetupTouch(uint16_t x,uint16_t y){
   }
   for(uint8_t row=0;row<rows;++row){
     int16_t rx,ry,rw,rh;setupRowRect(row,rows,rx,ry,rw,rh);
-    if(x>=rx&&x<rx+rw&&y>=ry&&y<ry+rh){setupAnswer(setupStep,row);advanceSetup();return;}
+    if(x>=rx&&x<rx+rw&&y>=ry&&y<ry+rh){
+      setupAnswer(setupStep,row);
+      if(setupStep==kSetupKeyboardStep&&(row==0||setupListOpen)){setupListOpen=!setupListOpen;screenDirty=true;}
+      else advanceSetup();
+      return;
+    }
   }
 }
 
@@ -1889,8 +2001,15 @@ const char *wifiScanLabel(){
   snprintf(label,sizeof(label),"Scanning%.*s",(int)(wifiScanPhase%3)+1,"...");
   return label;
 }
-// Rows: Wi-Fi, On at boot, Low data mode, Phone hotspot, then (when on) Scan again and the networks.
-uint16_t wifiRowCount(){return WifiLink::state.enabled?5+WifiLink::state.scannedCount:4;}
+// Rows: Wi-Fi, On at boot, Low data mode, Auto connect, Connect timeout, Auto connect alert,
+// Phone hotspot, then (when on) Scan again and the networks.
+constexpr uint16_t kWifiHead=8;
+uint16_t wifiRowCount(){return WifiLink::state.enabled?kWifiHead+WifiLink::state.scannedCount:7;}
+const char *wifiTimeoutLabel(){
+  static char label[32];
+  snprintf(label,sizeof(label),"Connect timeout: %lu s",(unsigned long)(WifiLink::state.timeoutMs/1000));
+  return label;
+}
 void renderWifi(){
   pageHeader("Wi-Fi");
   const uint16_t total=wifiRowCount();
@@ -1899,9 +2018,12 @@ void renderWifi(){
     if(index==0){toggleRow(y,"Wi-Fi",WifiLink::state.enabled);continue;}
     if(index==1){toggleRow(y,"On at boot",wifiAtBoot);continue;}
     if(index==2){toggleRow(y,"Low data mode",lowDataMode);continue;}
-    if(index==3){roundedButton(10,y,screenWidth()-20,listRowHeight()-4,"Phone hotspot  >");continue;}
-    if(index==4){roundedButton(10,y,screenWidth()-20,listRowHeight()-4,WifiLink::state.scanning?wifiScanLabel():"Scan again");continue;}
-    const WifiLink::Scanned &s=WifiLink::state.scanned[index-5];
+    if(index==3){toggleRow(y,"Auto connect",WifiLink::state.autoConnect);continue;}
+    if(index==4){roundedButton(10,y,screenWidth()-20,listRowHeight()-4,wifiTimeoutLabel());continue;}
+    if(index==5){roundedButton(10,y,screenWidth()-20,listRowHeight()-4,autoAlertStyle?"Auto alert: Wi-Fi bars":"Auto alert: Notice bar");continue;}
+    if(index==6){roundedButton(10,y,screenWidth()-20,listRowHeight()-4,"Phone hotspot  >");continue;}
+    if(index==7){roundedButton(10,y,screenWidth()-20,listRowHeight()-4,WifiLink::state.scanning?wifiScanLabel():"Scan again");continue;}
+    const WifiLink::Scanned &s=WifiLink::state.scanned[index-kWifiHead];
     const bool current=WifiLink::connected()&&!strcmp(WiFi.SSID().c_str(),s.ssid);
     const int16_t w=screenWidth()-20,h=listRowHeight()-4,cy=y+h/2;
     roundedButton(10,y,w,h,"");
@@ -1918,7 +2040,7 @@ void renderWifi(){
     drawInfoIcon(10+w-26,cy-9,C_TEXT);
   }
   // Below the last toggle row, so the hint does not cover a setting.
-  if(!WifiLink::state.enabled){tft.setTextColor(C_MUTED,C_BG);drawFittedText("Turn Wi-Fi on to find networks.",12,50+4*listRowHeight()+12,screenWidth()-24,2);}
+  if(!WifiLink::state.enabled&&listOffset==0&&7<listPageSize()){tft.setTextColor(C_MUTED,C_BG);drawFittedText("Turn Wi-Fi on to find networks.",12,50+7*listRowHeight()+12,screenWidth()-24,2);}
   listPager(listOffset,total);
 }
 // Network the user opened from its info icon. Stored by name, since scans reorder the list.
@@ -2004,12 +2126,12 @@ void handleWifiNetworkTouch(uint16_t x,uint16_t y){
   screenDirty=true;
   if(index==4){wifiNetworkMore=!wifiNetworkMore;return;}
   if(index==wifiNetworkActionRow()){
-    if(wifiNetworkJoined()){WiFi.disconnect(false,true);showNotice("Disconnected");}
+    if(wifiNetworkJoined()){WifiLink::disconnectByUser();showNotice("Disconnected");}
     else{const WifiLink::Scanned *s=scannedFor(wifiDetailSsid);joinWifiNetwork(wifiDetailSsid,s?s->secured:true);}
     return;
   }
   if(index==wifiNetworkActionRow()+1){
-    if(wifiNetworkJoined())WiFi.disconnect(false,true);
+    if(wifiNetworkJoined())WifiLink::disconnectByUser();
     WifiLink::forget(wifiDetailSsid,preferences);
     showNotice("Network forgotten");page=Page::Wifi;listOffset=0;
   }
@@ -2056,10 +2178,13 @@ void handleWifiTouch(uint16_t x,uint16_t y){
   }
   if(index==1){wifiAtBoot=!wifiAtBoot;saveSettings();screenDirty=true;return;}
   if(index==2){lowDataMode=!lowDataMode;saveSettings();screenDirty=true;return;}
-  if(index==3){page=Page::PhoneHotspot;listOffset=0;screenDirty=true;return;}
+  if(index==3){WifiLink::state.autoConnect=!WifiLink::state.autoConnect;if(WifiLink::state.autoConnect){WifiLink::state.suppressAuto=false;WifiLink::state.nextAutoScan=0;}saveSettings();screenDirty=true;return;}
+  if(index==4){const uint32_t s=WifiLink::state.timeoutMs/1000;WifiLink::state.timeoutMs=(s<15?15:s<20?20:s<30?30:10)*1000UL;saveSettings();screenDirty=true;return;}
+  if(index==5){autoAlertStyle=autoAlertStyle?0:1;saveSettings();screenDirty=true;return;}
+  if(index==6){page=Page::PhoneHotspot;listOffset=0;screenDirty=true;return;}
   if(!WifiLink::state.enabled){showNotice("Turn Wi-Fi on first");return;}
-  if(index==4){WifiLink::startScan();screenDirty=true;return;}
-  const WifiLink::Scanned &s=WifiLink::state.scanned[index-5];
+  if(index==7){WifiLink::startScan();screenDirty=true;return;}
+  const WifiLink::Scanned &s=WifiLink::state.scanned[index-kWifiHead];
   // The info glyph (and the glyphs beside it) open the network page.
   // The info glyph opens connection details for the joined network, otherwise the network page.
   const bool joined=WifiLink::connected()&&!strcmp(WiFi.SSID().c_str(),s.ssid);
@@ -2095,10 +2220,10 @@ void showWifiFailure(){
       snprintf(message,sizeof(message),"Could not join %s (driver code %u).",ssid,(unsigned)WifiLink::state.failureReason);break;
   }
   if(failure==WifiLink::Failure::WrongPassword){
-    static const AlertButton actions[]={{"Reenter password",reenterWifiPassword},{"Retry connection",retryWifiConnection},{"OK",nullptr}};
+    static const AlertButton actions[]={{"Reenter password",reenterWifiPassword,kAlertPrimary},{"Try again",retryWifiConnection},{"Close",nullptr}};
     showAlert("Wi-Fi failed",message,actions,3);
   }else{
-    static const AlertButton actions[]={{"Retry connection",retryWifiConnection},{"OK",nullptr}};
+    static const AlertButton actions[]={{"Close",nullptr},{"Try again",retryWifiConnection,kAlertPrimary}};
     showAlert("Wi-Fi failed",message,actions,2);
   }
 }
@@ -2132,24 +2257,24 @@ void renderDevice(){
     const uint8_t index=listOffset+row;char value[90];const char *label="";
     switch(index){
       case 0:label="Chip";snprintf(value,sizeof(value),"%s (%u cores)",ESP.getChipModel(),ESP.getChipCores());break;
-      case 1:label="Flash capacity";snprintf(value,sizeof(value),"%.1f MiB",ESP.getFlashChipSize()/1048576.0);break;
-      case 2:label="Firmware size";snprintf(value,sizeof(value),"%.0f KiB",ESP.getSketchSize()/1024.0);break;
+      case 1:label="Flash capacity";formatBytes(ESP.getFlashChipSize(),value,sizeof(value));break;
+      case 2:label="Firmware size";formatBytes(ESP.getSketchSize(),value,sizeof(value));break;
       case 3:label="CPU frequency";snprintf(value,sizeof(value),"%u MHz",ESP.getCpuFreqMHz());break;
       case 4:label="System CPU usage";if(isfinite(deviceTelemetry.cpuPercent()))snprintf(value,sizeof(value),"%.1f%%",deviceTelemetry.cpuPercent());
         else snprintf(value,sizeof(value),"Runtime stats unavailable");break;
-      case 5:label="Free heap";snprintf(value,sizeof(value),"%.0f KiB",ESP.getFreeHeap()/1024.0);break;
-      case 6:label="Lowest free heap";snprintf(value,sizeof(value),"%.0f KiB",ESP.getMinFreeHeap()/1024.0);break;
-      case 7:label="PSRAM capacity";snprintf(value,sizeof(value),"%.1f MiB",ESP.getPsramSize()/1048576.0);break;
-      case 8:label="Free PSRAM";snprintf(value,sizeof(value),"%.1f MiB",ESP.getFreePsram()/1048576.0);break;
+      case 5:label="Free heap";formatBytes(ESP.getFreeHeap(),value,sizeof(value));break;
+      case 6:label="Lowest free heap";formatBytes(ESP.getMinFreeHeap(),value,sizeof(value));break;
+      case 7:label="PSRAM capacity";formatBytes(ESP.getPsramSize(),value,sizeof(value));break;
+      case 8:label="Free PSRAM";formatBytes(ESP.getFreePsram(),value,sizeof(value));break;
       case 9:label="SD status";if(sdReady)snprintf(value,sizeof(value),"Mounted (%u-bit)",sdBusBits);else snprintf(value,sizeof(value),"Unavailable");break;
-      case 10:label="SD capacity";snprintf(value,sizeof(value),"%.2f GiB",sdReady?SD.cardSize()/1073741824.0:0);break;
-      case 11:label="SD filesystem";snprintf(value,sizeof(value),"%.2f GiB",deviceSdTotal/1073741824.0);break;
-      case 12:label="SD used";snprintf(value,sizeof(value),"%.2f GiB",deviceSdUsed/1073741824.0);break;
+      case 10:label="SD capacity";formatBytes(sdReady?(double)SD.cardSize():0,value,sizeof(value));break;
+      case 11:label="SD filesystem";formatBytes(deviceSdTotal,value,sizeof(value));break;
+      case 12:label="SD used";formatBytes(deviceSdUsed,value,sizeof(value));break;
       case 13:label="Uptime";snprintf(value,sizeof(value),"%lu min",(unsigned long)(millis()/60000));break;
       case 14:label="ESP-IDF";snprintf(value,sizeof(value),"%s",ESP.getSdkVersion());break;
       case 15:label="GPS drift filter";snprintf(value,sizeof(value),"%s",gpsNavigation.driftHeld()?"Stationary hold":"Ready / moving");break;
       case 16:label="Backlight PWM";snprintf(value,sizeof(value),"%u Hz",CONFIG_BACKLIGHT_PWM_HZ);break;
-      case 17:label="Map tile cache (PSRAM)";snprintf(value,sizeof(value),"%.0f / %.0f KiB",maps.cachedBytes()/1024.0,CONFIG_MAP_CACHE_BYTES/1024.0);break;
+      case 17:label="Map tile cache (PSRAM)";{char used[20],all[20];formatBytes(maps.cachedBytes(),used,sizeof(used));formatBytes(CONFIG_MAP_CACHE_BYTES,all,sizeof(all));snprintf(value,sizeof(value),"%s / %s",used,all);}break;
       case 18:label="Tile cache hits / misses";snprintf(value,sizeof(value),"%lu / %lu",(unsigned long)maps.cacheHits(),(unsigned long)maps.cacheMisses());break;
       case 19:label="Offline road graph";snprintf(value,sizeof(value),"%s",roadRouter.busy()?"Loading / calculating":"Not loaded");break;
       case 20:label="Latest release (Libremaps)";snprintf(value,sizeof(value),"%s",NetCheck::last.latest[0]?NetCheck::last.latest:"Not checked");break;
@@ -2182,14 +2307,14 @@ const char *legendColorName(FeatureType type){
     return "Red / muted red";
   }
   switch(type){
-    case FeatureType::RoadMajor:return "Amber / orange";
-    case FeatureType::RoadMinor:return theme?"Light gray":"White";
+    case FeatureType::RoadMajor:return theme?"Amber / orange":"Blue gray";
+    case FeatureType::RoadMinor:return theme?"Light gray":"Light blue gray";
     case FeatureType::Water:return theme?"Dark blue":"Pale blue";
     case FeatureType::River:return "Blue";
     case FeatureType::Park:return theme?"Dark green":"Pale green";
     case FeatureType::Trail:case FeatureType::Mountain:return theme?"Light gray":"Gray";
-    case FeatureType::Contour:return theme?"Dark gray":"Light gray";
-    case FeatureType::Boundary:case FeatureType::Building:return theme?"Dark gray":"Light gray";
+    case FeatureType::Contour:return theme?"Dark gray":"Light tan";
+    case FeatureType::Boundary:case FeatureType::Building:return theme?"Dark gray":"Warm gray";
     case FeatureType::Hazard:return theme?"Light red":"Red";
     default:return theme?"Light gray":"Dark gray";
   }
@@ -2203,9 +2328,9 @@ void renderLegend(){
     if(index>=kFeatureLegendCount){
       const uint8_t role=index-kFeatureLegendCount;
       const char *names[]={"GPS location","Destination / close X","Switch: on","Map background"};
-      const uint16_t colors[]={C_BLUE,C_ALERT,C_GOOD,C_BG};
+      const uint16_t colors[]={C_BLUE,C_ALERT,C_GOOD,C_LAND};
       const char *colorNames[]={theme==2?"Bright red":"Blue",theme==2?"Bright red":"Red",
-        theme==2?"Red":"Green",theme==0?"Very light gray":theme==1?"Near black":"Black"};
+        theme==2?"Red":"Green",theme==0?"Light cream":theme==1?"Near black":"Black"};
       tft.fillRect(14,y+8,30,24,colors[role]);tft.drawRect(14,y+8,30,24,C_MUTED);
       tft.setTextColor(C_TEXT,C_BG);drawFittedText(names[role],56,y+2,screenWidth()-68);
       tft.setTextColor(C_MUTED,C_BG);drawFittedText(colorNames[role],56,y+22,screenWidth()-68,1);continue;
@@ -2249,7 +2374,7 @@ void renderCoordinates() {
   tft.setTextColor(C_MUTED,C_BG);tft.drawString("MGRS: Military Grid Reference System",12,140,1);
   tft.setTextColor(C_TEXT,C_BG);drawFittedText(mgrs,12,154,screenWidth()-24);
   tft.setTextColor(gpsHasFix?C_GOOD:C_ALERT,C_BG);
-  tft.drawString(gpsHasFix?"Live GPS fix":hasAcceptedGpsPoint?"LAST FIX - stale":"Map center - no GPS fix",12,186,2);
+  tft.drawString(gpsHasFix?"Live GPS fix":hasAcceptedGpsPoint?"LAST FIX - stale":"Map center - no GPS fix",12,178,2);
   roundedButton(10,screenHeight()-100,screenWidth()-20,42,"Export coordinates to SD / USB");
   roundedButton(10,screenHeight()-50,screenWidth()-20,42,"Mark this location");
 }
@@ -2300,7 +2425,7 @@ void renderElevation() {
   char d[20];formatDistance(navigation.routeDistanceMeters,d,sizeof(d));
   tft.setTextColor(C_TEXT,C_BG);tft.drawString(d,left,bottom+10,2);
   if(gpsHasFix&&routeFollowing){const auto &p=routePosition;
-    if(p.valid){const int16_t x=left+w*p.traveledMeters/max(1.0f,navigation.routeDistanceMeters);tft.drawFastVLine(x,top,bottom-top,C_MAJOR_ROAD);}}
+    if(p.valid){const int16_t x=left+w*p.traveledMeters/max(1.0f,navigation.routeDistanceMeters);tft.drawFastVLine(x,top,bottom-top,C_ACCENT);}}
 }
 void renderCompass() {
   pageHeader("Compass");
@@ -2333,7 +2458,7 @@ void renderCompass() {
   roundedButton(10,screenHeight()-56,screenWidth()-20,48,"Calibrate compass");
 }
 void renderEmergency() {
-  pageHeader("Emergency / home");
+  pageHeader("Emergency");
   char text[90];const GeoPoint p=displayedPosition();
   snprintf(text,sizeof(text),"%.6f, %.6f",p.latE6/1000000.0,p.lonE6/1000000.0);
   tft.setTextColor(C_ALERT,C_BG);tft.drawCentreString(text,screenWidth()/2,54,isPortrait()?2:4);
@@ -2348,16 +2473,16 @@ void renderEmergency() {
     const float bearing=NavigationData::bearingDegrees(p,navigation.home.point);
     float heading=0;const bool relative=navigationHeading(heading);
     headingArrow(screenWidth()/2,screenHeight()/2+36,46,
-                 relative?Backcountry::relativeBearing(bearing,heading):bearing,C_MAJOR_ROAD);
+                 relative?Backcountry::relativeBearing(bearing,heading):bearing,C_ACCENT);
     snprintf(text,sizeof(text),"%s %s | %.0f deg %s",gpsHasFix?"Home":"Last fix to home",distance,bearing,relative?"relative arrow":"north-up arrow");
     tft.setTextColor(C_TEXT,C_BG);tft.drawCentreString(text,screenWidth()/2,screenHeight()-72,2);
   } else {tft.setTextColor(C_MUTED,C_BG);tft.drawCentreString("Save home or acquire GPS for an arrow",screenWidth()/2,174,2);}
-  roundedButton(10,screenHeight()-50,screenWidth()-20,42,"Set home at this GPS location");
+  roundedButton(10,screenHeight()-50,screenWidth()-20,42,"Set home at this GPS location",C_GOOD);
 }
 void renderHealthDetails() {
   pageHeader(healthDetailsReturn==Page::PowerSettings?"Battery / power":"GPS signal");
   char text[70];
-  snprintf(text,sizeof(text),"%s / %lu",ReceiverStatus::label(gpsConnection()),(unsigned long)(gpsViaGateway?meshBaud:gpsBaud));detailLine(50,"Receiver",text);
+  snprintf(text,sizeof(text),"%s / %lu",ReceiverStatus::label(gpsConnection()),(unsigned long)gpsBaud);detailLine(50,"Receiver",text);
   const int satellites=gpsNavigation.satellites();
   const bool usePdop=gpsNavigation.binarySource()||(!isfinite(gpsNavigation.hdop())&&isfinite(gpsNavigation.pdop()));
   const float hdop=usePdop?gpsNavigation.pdop():gpsNavigation.hdop();
@@ -2385,39 +2510,31 @@ void renderHealthDetails() {
              capacitiveTouch.healthy()?C_GOOD:C_ALERT);
 }
 constexpr uint8_t kGpsHubCount=3;
-uint8_t gpsSettingCount(){return gpsViaGateway?5:13;}
+uint8_t gpsSettingCount(){return 12;}
 void renderHealth(){
   pageHeader("GPS");
-  const char *labels[]={"GPS signal / health","Coordinates","GPS settings / BN-220"};
+  const char *labels[]={"GPS signal and satellites","Coordinates","GPS receiver setup"};
   for(uint8_t row=0;row<listPageSize()&&listOffset+row<kGpsHubCount;++row)
     roundedButton(10,50+row*listRowHeight(),screenWidth()-20,listRowHeight()-4,labels[listOffset+row]);
   listPager(listOffset,kGpsHubCount);
 }
 void renderGpsSettings(){
-  pageHeader("GPS settings");
+  pageHeader("GPS receiver setup");
   for(uint8_t row=0;row<listPageSize()&&settingsOffset+row<gpsSettingCount();++row){
     const uint8_t entry=settingsOffset+row;const int16_t y=50+row*listRowHeight();char label[100];
-    if(!entry){roundedButton(10,y,screenWidth()-20,listRowHeight()-4,gpsViaGateway?"GPS source: XIAO gateway":"GPS source: Direct UART");continue;}
-    if(gpsViaGateway){
-      if(entry==1)snprintf(label,sizeof(label),"%s / GPS %s",meshLinkLabel(),gpsHasFix?"live":"waiting");
-      else if(entry==2)snprintf(label,sizeof(label),"%s",wifiEnabled?(meshPortOpen?"Disconnect gateway UART":"Connect gateway UART"):"Radio / gateway setup disabled");
-      else if(entry==3)snprintf(label,sizeof(label),"Requires XIAO gateway firmware + node GPS");
-      else snprintf(label,sizeof(label),"OMG1 reports %lu / rejected %lu",(unsigned long)meshClient.gatewayGps().reports(),(unsigned long)meshClient.gatewayGps().rejected());
-      roundedButton(10,y,screenWidth()-20,listRowHeight()-4,label);continue;
-    }
-    const uint8_t i=entry-1;
-    if(i==2||i==4){toggleRow(y,i==2?"Auto baud detection":"GPS command link",i==2?gpsAutoBaud:gpsCommands);continue;}
+    const uint8_t i=entry;
+    if(i==2||i==4){toggleRow(y,i==2?"Auto-detect receiver speed":"Send setup commands to GPS",i==2?gpsAutoBaud:gpsCommands);continue;}
     switch(i){
-      case 0:snprintf(label,sizeof(label),"ESP RX <- GPS TX: GPIO%d",gpsRxPin);break;
-      case 1:if(gpsTxPin<0)snprintf(label,sizeof(label),"ESP TX -> GPS RX: Disabled");else snprintf(label,sizeof(label),"ESP TX -> GPS RX: GPIO%d",gpsTxPin);break;
-      case 3:snprintf(label,sizeof(label),"Preferred ESP baud: %lu",(unsigned long)gpsPreferredBaud);break;
-      case 5:snprintf(label,sizeof(label),"Probe / identify receiver");break;
-      case 6:snprintf(label,sizeof(label),"Set receiver baud: %lu",(unsigned long)gpsReceiverBaud);break;
-      case 7:snprintf(label,sizeof(label),"Request update rate: %u Hz",gpsRequestedHz);break;
-      case 8:snprintf(label,sizeof(label),"Choose constellations");break;
-      case 9:snprintf(label,sizeof(label),"Choose GPS power mode");break;
+      case 0:snprintf(label,sizeof(label),"Receive pin (GPS TX wire): GPIO%d",gpsRxPin);break;
+      case 1:if(gpsTxPin<0)snprintf(label,sizeof(label),"Transmit pin (GPS RX wire): off");else snprintf(label,sizeof(label),"Transmit pin (GPS RX wire): GPIO%d",gpsTxPin);break;
+      case 3:snprintf(label,sizeof(label),"Serial speed (baud): %lu",(unsigned long)gpsPreferredBaud);break;
+      case 5:snprintf(label,sizeof(label),"Detect receiver model");break;
+      case 6:snprintf(label,sizeof(label),"Change receiver speed: %lu",(unsigned long)gpsReceiverBaud);break;
+      case 7:snprintf(label,sizeof(label),"Position updates per second: %u",gpsRequestedHz);break;
+      case 8:snprintf(label,sizeof(label),"Satellite systems (GPS, GLONASS...)");break;
+      case 9:snprintf(label,sizeof(label),"Receiver power mode");break;
       default:
-        tft.setTextColor(C_MUTED,C_BG);tft.drawString(i==10?"Command status":"Receiver identity",12,y,1);
+        tft.setTextColor(C_MUTED,C_BG);tft.drawString(i==10?"Last command result":"Detected receiver",12,y,1);
         tft.setTextColor(C_TEXT,C_BG);drawFittedText(i==10?gpsConfigurator.status():gpsConfigurator.model(),12,y+16,screenWidth()-24);continue;
     }
     roundedButton(10,y,screenWidth()-20,listRowHeight()-4,label);
@@ -2425,9 +2542,9 @@ void renderGpsSettings(){
   listPager(settingsOffset,gpsSettingCount());
 }
 void renderNumberPad(){
-  pageHeader(editingMeshPin?(editingGpsTx?"Mesh transmit GPIO":"Mesh receive GPIO"):editingGpsTx?"ESP transmit GPIO":"ESP receive GPIO");
+  pageHeader(editingGpsTx?"ESP transmit GPIO":"ESP receive GPIO");
   tft.setTextColor(C_TEXT,C_BG);tft.drawString(gpioNumber,16,58,4);
-  if(editingGpsTx&&!editingMeshPin)roundedButton(screenWidth()-92,50,80,40,"Disable");
+  if(editingGpsTx)roundedButton(screenWidth()-92,50,80,40,"Disable");
   tft.setTextColor(C_MUTED,C_BG);drawFittedText("Exposed GPIO43 / 44 / 45 / 46 only",12,98,screenWidth()-24,1);
   const int16_t width=(screenWidth()-32)/3,top=120;
   const char *keys[]={"1","2","3","4","5","6","7","8","9","Del","0","Save"};
@@ -2451,7 +2568,8 @@ void weatherFileStatus(char *text,size_t size){
   const char *path=sdReady&&SD.exists(WeatherSync::kForecastPath)?WeatherSync::kForecastPath:sdReady&&SD.exists(WeatherSync::kMetPath)?WeatherSync::kMetPath:nullptr;
   if(!path){snprintf(text,size,"No forecast downloaded yet");return;}
   File file=SD.open(path,FILE_READ);
-  snprintf(text,size,"Forecast saved: %.0f KiB (%s)",file?file.size()/1024.0:0.0,path==WeatherSync::kMetPath?"MET Norway":"Open-Meteo");
+  char bytes[20];formatBytes(file?(double)file.size():0,bytes,sizeof(bytes));
+  snprintf(text,size,"Forecast saved: %s (%s)",bytes,path==WeatherSync::kMetPath?"MET Norway":"Open-Meteo");
   if(file)file.close();
 }
 void renderDaylight() {
@@ -2476,43 +2594,11 @@ void renderDaylight() {
     tft.drawString(line,12,188+row*24,2);
   }
   // Left: 14-day forecast download (needs Wi-Fi). Right: the saved weather note.
-  roundedButton(10,screenHeight()-50,(screenWidth()-30)/2,42,"Download forecast");
+  roundedButton(10,screenHeight()-50,(screenWidth()-30)/2,42,"Cities");
   roundedButton(20+(screenWidth()-30)/2,screenHeight()-50,(screenWidth()-30)/2,42,"Edit note");
 }
-void renderEditor() {
-  pageHeader(editTarget==EditTarget::MeshMessage?"Message draft":editTarget==EditTarget::Weather?"Weather note":editTarget==EditTarget::Search?"Search":editTarget==EditTarget::WifiPassword?"Wi-Fi password":"Name");
-  tft.setTextColor(C_TEXT,C_BG);
-  const size_t lineLength=isPortrait()?37:57, length=strlen(editText);
-  const size_t start=length>lineLength*2?length-lineLength*2:0;
-  if(!length)tft.drawString("Tap letters below",12,52,2);
-  for(uint8_t row=0;row<2&&start+row*lineLength<length;++row){
-    char line[60];snprintf(line,sizeof(line),"%.*s",(int)lineLength,editText+start+row*lineLength);
-    tft.drawString(line,12,52+row*22,2);
-  }
-  const int16_t top=screenHeight()-216;
-  if(gloveControls){
-    const char *keys=gloveKeys(keyboardLayer);
-    const int16_t keyW=(screenWidth()-16)/6;
-    for(uint8_t i=0;i<18;++i){const size_t k=editorKeyboardPage*18+i;if(k>=strlen(keys))break;
-      char key[]={keys[k],0};roundedButton(8+(i%6)*keyW,top+(i/6)*50,keyW-4,46,key);
-    }
-  }else{
-    const char *const *rows=keyboardRows(keyboardLayer);
-    for(uint8_t row=0;row<4;++row){
-      const uint8_t n=strlen(rows[row]);const int16_t keyW=(screenWidth()-16)/n;
-      for(uint8_t i=0;i<n;++i){char key[]={rows[row][i],0};roundedButton(8+i*keyW,top+row*38,keyW-3,34,key);}
-    }
-  }
-  // Bottom row has the same layout in both modes: layer, space, delete, save.
-  const int16_t w=(screenWidth()-40)/4;
-  char layer[12];
-  if(gloveControls)snprintf(layer,sizeof(layer),"%s %u/3",keyboardLayerName(),(unsigned)editorKeyboardPage+1);
-  else snprintf(layer,sizeof(layer),"%s",keyboardLayerName());
-  roundedButton(8,screenHeight()-58,w,50,layer);
-  roundedButton(16+w,screenHeight()-58,w,50,"Space");
-  roundedButton(24+2*w,screenHeight()-58,w,50,"Delete");
-  roundedButton(32+3*w,screenHeight()-58,w,50,editTarget==EditTarget::MeshMessage?"Review":editTarget==EditTarget::Search?"Search":"Save");
-}
+#include "Keyboard.h"
+void renderEditor() { kb::render(); }
 
 void refreshSearch() {
   const GeoPoint near=gpsHasFix&&!gpsPositionRejected?gpsNavigation.position():view.center;
@@ -2541,7 +2627,9 @@ void renderSearch() {
   pageHeader("Search");
   const char *categories[]={"Water","Camp","Trailhead","Parking","Summit","Shelter"};
   const uint16_t total=searchQuery[0]?searchCount:6;
-  roundedButton(10,48,screenWidth()-20,44,searchQuery[0]?searchQuery:"Enter a place / feature name");
+  const bool onlineOk=WifiLink::connected();
+  roundedButton(10,48,screenWidth()-20-(onlineOk?126:0),44,searchQuery[0]?searchQuery:"Enter a place / feature name");
+  if(onlineOk)roundedButton(screenWidth()-126,48,116,44,"Online");
   const uint8_t rows=(screenHeight()-152)/listRowHeight();
   for(uint8_t row=0;row<rows&&listOffset+row<total;++row){
     const uint8_t i=listOffset+row;const int16_t y=100+row*listRowHeight();
@@ -2554,14 +2642,14 @@ void renderSearch() {
       tft.drawRightString(distance,screenWidth()-20,y+listRowHeight()-21,1);
     }
   }
-  if(searchQuery[0]&&!searchCount){tft.setTextColor(C_MUTED,C_BG);tft.drawCentreString(search.readFailed()?"Search incomplete - check SD":search.searching()?"Searching map features...":"No matching map features",screenWidth()/2,118,2);}
+  if(searchQuery[0]&&!searchCount){tft.setTextColor(C_MUTED,C_BG);tft.drawCentreString(search.readFailed()?"Search incomplete - check SD":search.searching()?"Searching map features...":onlineOk?"No map features. Try Search Online":"No matching map features",screenWidth()/2,118,2);}
   if(searchQuery[0]){
     char status[128];snprintf(status,sizeof(status),"%s | %s | %u%%",search.category(),search.phase(),search.progress());
     tft.setTextColor(C_MUTED,C_BG);drawFittedText(status,12,screenHeight()-65,screenWidth()-24,1);
   }
-  roundedButton(10,screenHeight()-48,72,40,"Prev");
-  roundedButton(screenWidth()/2-44,screenHeight()-48,88,40,"Clear");
-  roundedButton(screenWidth()-82,screenHeight()-48,72,40,"Next");
+  if(listOffset>0)roundedButton(10,screenHeight()-48,72,40,"Prev");
+  if(searchQuery[0])roundedButton(screenWidth()/2-44,screenHeight()-48,88,40,"Clear");
+  if(listOffset+rows<total)roundedButton(screenWidth()-82,screenHeight()-48,72,40,"Next");
 }
 
 void loadingScreen(const char *title,const char *stage,int percent=-1){
@@ -2580,18 +2668,152 @@ void loadingScreen(const char *title,const char *stage,int percent=-1){
   if(!tft.present())Serial.println("Loading screen QSPI transfer failed");
   BackgroundService::run();
 }
+
+// Serial test commands for the Weather app (see SerialDebug.h).
+bool serialExtra(char *c){
+  if(Perf::command(c))return true;
+#if CONFIG_BOARD_PROFILE == 1
+  if(!strncmp(c,"shot",4)){
+    // The frame on the glass, one line per row: runs of <count><pixel> in hex. tools/screenshot.py saves it as a PNG.
+    const auto *px=(const uint8_t*)tft.getBuffer();
+    for(int row=0;row<480;++row){
+      char line[16];Serial.printf("[SHOT] %d ",row);
+      for(int col=0;col<320;){
+        const uint8_t *p=px+(row*320+col)*2;int n=1;
+        while(col+n<320&&p[n*2]==p[0]&&p[n*2+1]==p[1])++n;
+        snprintf(line,sizeof(line),"%03x%02x%02x",n,p[0],p[1]);Serial.print(line);col+=n;
+      }
+      Serial.println();
+    }
+    return true;
+  }
+#endif
+  const char *arg=strchr(c,' ');while(arg&&*arg==' ')++arg;if(!arg)arg="";
+  if(!strncmp(c,"wxsearch",8)||!strncmp(c,"wxadd",5)){
+    WeatherData::Place found[5];const int n=WeatherCities::search(arg,found,5);
+    Serial.printf("[DBG] search \"%s\" -> %d\n",arg,n);
+    for(int i=0;i<n;++i)Serial.printf("[DBG]  %d %s / %s / %s (%.2f, %.2f)\n",i,found[i].name,found[i].region,found[i].country,found[i].lat,found[i].lon);
+    if(!strncmp(c,"wxadd",5)&&n>0){WeatherCities::load(sdReady);Serial.printf("[DBG] add -> %d\n",WeatherCities::add(found[0].name,found[0].lat,found[0].lon,sdReady)?1:0);}
+    return true;
+  }
+  if(!strncmp(c,"wxdl",4)){
+    WeatherCities::load(sdReady);
+    for(uint8_t i=0;i<WeatherCities::count;++i){
+      if(i==0){const GeoPoint p=displayedPosition();WeatherCities::setHere(p.latE6/1000000.0f,p.lonE6/1000000.0f,sdReady);}
+      const uint32_t t0=millis();const NetFetch::Outcome o=WeatherCities::download(WeatherCities::cities[i],sdReady);
+      Serial.printf("[DBG] %s -> %s code=%d bytes=%u source=%s (%lu ms)\n",WeatherCities::cities[i].name,NetFetch::resultText(o.result),o.code,(unsigned)o.bytes,WeatherCities::lastSource,(unsigned long)(millis()-t0));
+    }
+    wx::summariesDirty=true;return true;
+  }
+  if(!strncmp(c,"wxinfo",6)){
+    WeatherCities::load(sdReady);
+    if(!wx::ensureData())return true;
+    for(uint8_t i=0;i<WeatherCities::count;++i){
+      const bool ok=wx::loadFile(i,*wx::data);const auto &d=*wx::data;
+      Serial.printf("[DBG] %u %s lat=%.2f lon=%.2f -> %s",i,WeatherCities::cities[i].name,WeatherCities::cities[i].lat,WeatherCities::cities[i].lon,ok?"parsed":"no data");
+      if(ok)Serial.printf(" src=%d hours=%u days=%u off=%ld now %.1f feels %.1f rh %.0f p %.0f wind %.1f/%.1f %s code %u cloud %.0f | day0 %.1f/%.1f sun %d-%d uv %.1f | h5 vis %.0f dew %.1f uv %.1f",(int)d.source,d.hourCount,d.dayCount,(long)d.utcOffset,d.cur.temp,d.cur.feels,d.cur.humidity,d.cur.pressure,d.cur.wind,d.cur.gust,WeatherData::compassText(d.cur.windDir),d.cur.code,d.cur.cloud,d.days[0].hi,d.days[0].lo,d.days[0].sunrise,d.days[0].sunset,d.days[0].uvMax,d.hours[5].vis,d.hours[5].dew,d.hours[5].uv);
+      Serial.println();
+    }
+    wx::loadedCity=-1;wx::data->valid=false;return true;
+  }
+  if(!strncmp(c,"micprobe",8)){
+    // Candidate ADC data pins (never the USB pins 19/20). Each is read silent, then while a prompt plays,
+    // so the pin carrying the microphone shows a change.
+    static const int pins[]={16,40,42,47,48};
+    char clip[48]="";
+    File dir=SD.open("/audio");for(File f=dir.openNextFile();f;f=dir.openNextFile()){if(!f.isDirectory()&&strstr(f.name(),".wav")){snprintf(clip,sizeof(clip),"/audio/%s",f.name());break;}}
+    for(int pin:pins){
+      uint32_t l=0,r=0,peak=0,l2=0,r2=0,peak2=0;
+      const bool ok=voice.micProbe(touchWire,pin,l,r,peak);
+      if(clip[0])voice.play(SD,touchWire,clip,true,true,100);
+      delay(150);
+      const bool ok2=voice.micProbe(touchWire,pin,l2,r2,peak2);
+      voice.stop();delay(400);
+      Serial.printf("[DBG] mic din=%d silent L=%lu R=%lu peak=%lu | playing L=%lu R=%lu peak=%lu (%s)\n",pin,(unsigned long)l,(unsigned long)r,(unsigned long)peak,(unsigned long)l2,(unsigned long)r2,(unsigned long)peak2,ok&&ok2?"ok":"failed");
+    }
+    return true;
+  }
+  if(!strncmp(c,"micpin",6)){voice.micPin=*arg?atoi(arg):-1;saveSettings();Serial.printf("[DBG] microphone data pin set to %d (-1 = default)\n",voice.micPin);return true;}
+  if(!strncmp(c,"camhealth",9)){
+    if(!driveHealth.begin(SD)){Serial.printf("[DBG] camera health: cannot start (%s)\n",driveHealth.error);return true;}
+    while(driveHealth.state==Drive::DataHealth::State::Checking){driveHealth.poll(SD);delay(1);}
+    Serial.printf("[DBG] camera health: state %d, files %lu, records %lu, checked %lu %s\n",(int)driveHealth.state,(unsigned long)driveHealth.files,(unsigned long)driveHealth.records,(unsigned long)driveHealth.checked,driveHealth.error);return true;
+  }
+  if(!strncmp(c,"mictest",7)){
+    const int pin=*arg?atoi(arg):-1;
+    if(!voice.micStart(touchWire,4,pin)){Serial.printf("[DBG] mic start failed: %s\n",voice.error());return true;}
+    Serial.println("[DBG] recording 4 s... make some noise");
+    const uint32_t t0=millis();while(voice.micRecording()&&millis()-t0<3000){delay(200);Serial.printf("[DBG] level %lu\n",(unsigned long)voice.micLevel());}
+    voice.micStop();while(voice.micRecording())delay(20);
+    uint32_t n=0;int16_t *pcm=voice.micData(n);int32_t top=0;uint64_t sum=0;for(uint32_t i=0;pcm&&i<n;++i){top=max(top,(int32_t)abs(pcm[i]));sum+=abs(pcm[i]);}
+    Serial.printf("[DBG] mic: %lu samples, peak %ld, mean %lu\n",(unsigned long)n,(long)top,(unsigned long)(n?sum/n:0));voice.micRelease();return true;
+  }
+  if(!strncmp(c,"camdl",5)){
+    const GeoPoint p=displayedPosition();const uint8_t km=*arg?(uint8_t)atoi(arg):25;
+    CameraSync::start(roundf(p.latE6/1e5f)/10.0f,roundf(p.lonE6/1e5f)/10.0f,km);
+    while(CameraSync::busy()){const uint32_t t0=millis();CameraSync::poll(sdReady);Serial.printf("[DBG] cam: %s (%lu ms)\n",CameraSync::status,(unsigned long)(millis()-t0));}
+    return true;
+  }
+  if(!strncmp(c,"mapdl",5))return mapdlui::serial(arg);
+  if(!strncmp(c,"mapclear",8)){
+    maps.clearCache();Serial.println("[DBG] map cache cleared");return true;
+  }
+  if(!strncmp(c,"map",3)){
+    const bool sel=maps.selectFor(view.center);
+    Serial.printf("[DBG] sd=%d hasCurrent=%d selected=%d file=%s center=%ld,%ld mpp=%.2f\n",sdReady?1:0,maps.hasCurrent()?1:0,sel?1:0,maps.currentName(),(long)view.center.latE6,(long)view.center.lonE6,view.metersPerPixel);
+    Serial.printf("[DBG] cache bytes=%u hits=%u misses=%u evict=%u repairs=%u internal free=%u\n",(unsigned)maps.cachedBytes(),(unsigned)maps.cacheHits(),(unsigned)maps.cacheMisses(),(unsigned)maps.cacheEvictions(),(unsigned)maps.cacheRepairs(),(unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    static uint32_t features;features=0;const uint32_t t0=millis();
+    const bool ok=maps.visitVisible(view,layers,[](FeatureType,uint8_t,const char*,const GeoPoint*,uint16_t,const FeatureGeometry&,void*)->bool{++features;return true;},nullptr,screenWidth(),screenHeight());
+    Serial.printf("[DBG] visit ok=%d features=%u truncated=%d in %lu ms\n",ok?1:0,(unsigned)features,maps.truncated()?1:0,(unsigned long)(millis()-t0));
+    return true;
+  }
+  if(!strncmp(c,"calctest",8)){
+    struct Case{const char *expr;const char *want;bool deg;};
+    static const Case cases[]={{"2+3*4","14",false},{"(2+3)*4","20",false},{"2^3^2","512",false},{"-2^2","-4",false},{"sqrt(16)","4",false},
+      {"sin(30)","0.5",true},{"sin(pi/2)","1",false},{"5!","120",false},{"10%","0.1",false},{"2pi","6.283185307",false},{"1/0","Divide by zero",false},
+      {"ln(e)","1",false},{"log(1000)","3",false},{"3(4+1)","15",false},{"2e3","2000",false},{"asin(2)","Domain error",false},{"abs(-3.5)","3.5",false},
+      {"sin(0)+cos(0)","1",false},{"atan(1)","45",true},{"(1+","Empty",false},{"2*(3+4","14",false},{"100/8","12.5",false},{"2^0.5","1.414213562",false},{"1e10*10","1e+11",false}};
+    int pass=0,total=0;
+    for(const auto &k:cases){
+      MathEval::Context ctx;ctx.degrees=k.deg;ctx.x=2;const MathEval::Result r=MathEval::evaluate(k.expr,ctx);
+      char text[40];if(r.ok)MathEval::format(r.value,text,sizeof(text));else snprintf(text,sizeof(text),"%s",r.error);
+      const bool ok=!strcmp(text,k.want)||(!strncmp(k.expr,"(1+",3)&&!r.ok);++total;if(ok)++pass;
+      Serial.printf("[DBG] calc %-16s = %-16s %s\n",k.expr,text,ok?"ok":"EXPECTED");if(!ok)Serial.printf("[DBG]   wanted %s\n",k.want);
+    }
+    Serial.printf("[DBG] calc tests: %d / %d passed\n",pass,total);return true;
+  }
+  if(!strncmp(c,"calc",4)){MathEval::Context ctx;ctx.x=2;const MathEval::Result r=MathEval::evaluate(arg,ctx);char text[40];if(r.ok)MathEval::format(r.value,text,sizeof(text));else snprintf(text,sizeof(text),"%s",r.error);Serial.printf("[DBG] %s = %s\n",arg,text);return true;}
+  if(!strncmp(c,"chatcfg",7)){Serial.printf("[DBG] chat server: %s model: %s key: %s\n",Chat::custom()?Chat::settings.url:"(free service)",Chat::settings.model,Chat::settings.key[0]?"set":"none");return true;}
+  if(!strncmp(c,"chatreset",9)){Chat::settings.url[0]=0;Chat::settings.model[0]=0;Chat::settings.key[0]=0;saveSettings();Serial.println("[DBG] chat settings reset to the free service");return true;}
+  if(!strncmp(c,"chat",4)){
+    Chat::clear();Chat::add(true,arg);const uint32_t t0=millis();const bool ok=Chat::send();
+    Serial.printf("[DBG] chat -> %s (%lu ms): %s\n",ok?"ok":"failed",(unsigned long)(millis()-t0),ok?Chat::messages[Chat::count-1].text:Chat::error);return true;
+  }
+  if(!strncmp(c,"osearch",7)){
+    const GeoPoint p=displayedPosition();OnlineSearch::request(arg,p.latE6/1e6f,p.lonE6/1e6f);OnlineSearch::poll();
+    Serial.printf("[DBG] online search -> %d hits%s\n",OnlineSearch::count,OnlineSearch::failed?" (failed)":"");
+    for(int i=0;i<OnlineSearch::count;++i)Serial.printf("[DBG]  %d %s | %s (%.4f, %.4f)\n",i,OnlineSearch::hits[i].name,OnlineSearch::hits[i].detail,OnlineSearch::hits[i].lat,OnlineSearch::hits[i].lon);
+    return true;
+  }
+  if(!strncmp(c,"wxopen",6)){wx::open();wx::selected=(uint8_t)atoi(arg);if(wx::selected<WeatherCities::count){wx::loadedCity=-1;page=Page::WeatherCity;}screenDirty=true;return true;}
+  return false;
+}
 void redraw() {
   tft.setContentOffset(statusBarHeight());
   static Page lastPresentedPage=Page::Home;
   const bool openingMap=page==Page::Map&&lastPresentedPage!=Page::Map;
   screenDirty=false;
+  gScroll.valid=false;
+  homeZoneTop=screenHeight()-32;
   if(openingMap){
     Serial.println("[MAP] Opening maps");
     loadingScreen("Opening maps",sdReady?"Preparing offline tiles and layers":"Checking map storage");
   }
+  const uint32_t renderStarted=micros();
   switch(page){
     case Page::Home:renderHome();break;
-    case Page::Other:renderLauncher(true);break;
+    case Page::HomeSettings:renderHomeSettings();break;
+    case Page::HomeArrange:renderHomeArrange();break;
     case Page::AppsSettings:renderAppsSettings();break;
     case Page::AppSettings:renderAppSettings();break;
     case Page::WaypointActions:renderWaypointActions();break;
@@ -2600,15 +2822,9 @@ void redraw() {
     case Page::DriveTool:renderDriveTool();break;
     case Page::SystemSettings:renderSystemSettings();break;
     case Page::Navigate:renderNavigate();break;
-    case Page::Radio:renderRadio();break;
-    case Page::RadioConnect:renderRadioConnect();break;
-    case Page::RadioInbox:renderRadioInbox();break;
-    case Page::RadioMessage:renderRadioMessage();break;
-    case Page::RadioNodes:renderRadioNodes();break;
-    case Page::RadioNode:renderRadioNode();break;
-    case Page::RadioSettings:renderRadioSettings();break;
-    case Page::RadioChannels:renderRadioChannels();break;
-    case Page::RadioConfirm:renderRadioConfirm();break;
+    case Page::MeshHome: case Page::MeshThread: case Page::MeshNodes: case Page::MeshNode: case Page::MeshChannels: case Page::MeshDirect: case Page::MeshChannel:
+    case Page::MeshChannelEdit: case Page::MeshShare: case Page::MeshSettings: case Page::MeshPick: case Page::MeshSetup: case Page::MeshQuick:
+    case Page::MeshConfirm: meshui::render();break;
     case Page::Map:renderMap();break;
     case Page::Settings:renderSettings();break;
     case Page::Layers:renderLayers();break;
@@ -2621,13 +2837,34 @@ void redraw() {
     case Page::Waypoints:renderWaypoints();break;
     case Page::Coordinates:renderCoordinates();break;
     case Page::Elevation:renderElevation();break;
-    case Page::Compass:renderCompass();break;
     case Page::Emergency:renderEmergency();break;
+    case Page::Compass:renderCompass();break;
     case Page::Health:renderHealth();break;
     case Page::HealthDetails:renderHealthDetails();break;
     case Page::GpsSettings:renderGpsSettings();break;
     case Page::NumberPad:renderNumberPad();break;
     case Page::Daylight:renderDaylight();break;
+    case Page::Weather:wx::renderList();break;
+    case Page::WeatherCity:wx::renderCity();break;
+    case Page::WeatherAdd:wx::renderAdd();break;
+    case Page::CameraData:online::renderCamera();break;
+    case Page::MapDownload:mapdlui::render();break;
+    case Page::OnlineResults:online::renderResults();break;
+    case Page::Chat:chatui::render();break;
+    case Page::ChatSetup:chatui::renderSetup();break;
+    case Page::ChatHome:chatui::renderHome();break;
+    case Page::ChatActions:chatui::renderActions();break;
+    case Page::Calc:mathui::renderCalc();break;
+    case Page::Graph:mathui::renderGraph();break;
+    case Page::ChatMath:mathui::renderChatMath();break;
+    case Page::Workout:wo::render();break;
+    case Page::Bike:bike::render();break;
+    case Page::Autostart:renderAutostart();break;
+    case Page::HelpHome:help::renderHome();break;
+    case Page::HelpTopic:help::renderTopic();break;
+    case Page::Trails:trails::renderList();break;
+    case Page::TrailView:trails::renderView();break;
+    case Page::TrailEdit:trails::renderEdit();break;
     case Page::Editor:renderEditor();break;
     case Page::Setup:renderSetup();break;
     case Page::Wifi:renderWifi();break;
@@ -2637,17 +2874,17 @@ void redraw() {
     case Page::PhoneHotspot:renderPhoneHotspot();break;
   }
   drawAlertDialog();
-  if(page!=Page::Map&&notice[0]&&(int32_t)(noticeUntil-millis())>0){
-    tft.fillRoundRect(8,screenHeight()-102,screenWidth()-16,28,6,C_CARD);
-    tft.setTextColor(C_TEXT,C_CARD);tft.drawCentreString(notice,screenWidth()/2,screenHeight()-95,2);
-  }
+  drawAutoJoinAlert();
+  if(page!=Page::Map&&noticeShown())drawBar(notice,noticeTop(),C_TEXT);
   lastBatteryDrawn=batteryPercent;
   if(page!=Page::Home){
-    tft.fillRoundRect(screenWidth()/2-28,screenHeight()-6,56,4,2,C_MUTED);
+    tft.fillRoundRect(screenWidth()/2-34,screenHeight()-8,68,6,3,C_MUTED);  // home bar: tap it, or press BOOT
   }
   const uint32_t transferStarted=millis();
   drawTopBar();
-  if(tft.present())lastPresentedPage=page;
+  Perf::record("render",micros()-renderStarted);
+  const uint32_t presentStarted=micros();
+  if(tft.present()){if(page!=lastPresentedPage)pageShownAt=millis();lastPresentedPage=page;Perf::record("present",micros()-presentStarted);Perf::presented((int)page);}
   else{Serial.println("Display QSPI transfer failed");screenDirty=true;}
   if(openingMap)touchGuard.lock(millis());
   if(page==Page::Map)Serial.printf("[MAP] LCD transfer=%lu ms\n",(unsigned long)(millis()-transferStarted));
@@ -2670,7 +2907,6 @@ void parseGpsByte(uint8_t byte) {
   if(protocol!=GpsProtocol::Unknown){gpsProtocol=protocol;gpsMessageSeen=true;gpsMessageAt=millis();}
 }
 void beginGps(uint32_t baud) {
-  if(gpsViaGateway)return;
   ubxReceiver.reset();gpsByteSeen=gpsMessageSeen=false;
   gpsNavigation.reset();gpsHasFix=false;gpsProtocol=GpsProtocol::Unknown;
   if(gps.location.isUpdated()){gps.location.lat();gps.location.lng();}
@@ -2685,14 +2921,12 @@ void autoDetectGps() {
   // until a checksummed protocol arrives, including receivers powered up late.
   gpsConfigurator.reset();
   gpsPort.end();ubxReceiver.reset();
-  gpsNavigation.useGateway(gpsViaGateway?&meshClient.gatewayGps():nullptr);
   gpsHasFix=gpsPositionRejected=false;gpsProtocol=GpsProtocol::Unknown;
-  if(gpsViaGateway){meshClient.gatewayGps().reset();return;}
   beginGps(gpsBaudScanner.start(millis(),gpsPreferredBaud,
                                gpsAutoBaud,CONFIG_GPS_DETECT_WINDOW_MS));
 }
 bool sendGpsCommand(const uint8_t *frame,size_t length,void*){
-  if(gpsViaGateway||!gpsCommands||gpsTxPin<0)return false;
+  if(!gpsCommands||gpsTxPin<0)return false;
   const bool complete=gpsPort.write(frame,length)==length;
   gpsPort.flush();return complete;
 }
@@ -2701,7 +2935,6 @@ void gpsConfigPacket(uint8_t cls,uint8_t id,const uint8_t *data,uint16_t length,
   gpsConfigurator.packet(cls,id,data,length);
 }
 void requestGpsConfig(GpsConfigurator::Operation operation,uint32_t value){
-  if(gpsViaGateway){showNotice("Configure the receiver on the XIAO node");return;}
   if(!gpsConfigurator.start(operation,value,millis(),gpsCommands&&gpsTxPin>=0,gpsBaud))
     showNotice(gpsConfigurator.busy()?"GPS command already in progress":gpsConfigurator.status());
   else showNotice("Reading receiver; wait for verification");
@@ -2779,67 +3012,19 @@ void updateOffRoute() {
   }else{offRouteSince=0;offRouteAlert=false;}
   if(previous!=offRouteAlert)screenDirty=true;
 }
-bool writeMeshFrame(const uint8_t *bytes,size_t length,void *){
-  return CONFIG_MESH_EXTERNAL_NODE_ENABLED&&meshPortOpen&&meshPort.write(bytes,length)==length;
-}
-void saveMeshMessage(const MeshtasticClient::Message &message,void *){
-  if(!meshSaveHistory||meshHistoryFailed)return;
-  if(!sdReady||!meshStore.append(message)){
-    meshHistoryFailed=true;showNotice("Chat SD save failed; messages remain in RAM");
-  }
-}
-void loadMeshHistory(){
-  if(!CONFIG_MESH_EXTERNAL_NODE_ENABLED)return;
-  if(!meshSaveHistory||meshHistoryLoaded)return;
-  meshHistoryLoaded=true;
-  if(!sdReady){showNotice("No SD: chat history unavailable; inbox is in RAM");return;}
-  // Do not restore old delivery states over live messages if logging was
-  // enabled mid-session. Existing on-card history remains untouched.
-  if(!meshClient.messageCount()&&!meshStore.load(meshClient)){
-    meshHistoryFailed=true;showNotice("Chat history partly unreadable; check SD log");
-  }
-}
-void disconnectMesh(){
-  meshClient.disconnect();if(meshPortOpen){meshPort.end();meshPortOpen=false;}screenDirty=true;
-}
-void connectMesh(){
-  if(!wifiEnabled){if(meshPortOpen)disconnectMesh();showNotice("Wireless is disabled; radio link stays off");return;}
-  if(!CONFIG_MESH_EXTERNAL_NODE_ENABLED){showNotice("External radio client is disabled in config.h");return;}
-  if(meshPortOpen){disconnectMesh();return;}
-  if(!GpsPins::radioPair(meshRxPin,meshTxPin,gpsViaGateway?-1:gpsRxPin,gpsViaGateway?-1:gpsTxPin)){
-    showNotice("Radio pin conflict / unsafe RX; default RX44 TX43");return;
-  }
-  loadMeshHistory();meshPort.setRxBufferSize(CONFIG_MESH_RX_BUFFER_BYTES);
-  meshPort.begin(meshBaud,SERIAL_8N1,meshRxPin,meshTxPin);meshPortOpen=true;
-  if(!meshClient.connect(millis(),esp_random())){meshPort.end();meshPortOpen=false;showNotice(meshClient.error());}
-  screenDirty=true;
-}
-void pollMesh(){
-  if(!wifiEnabled){if(meshPortOpen)disconnectMesh();return;}
-  if(!CONFIG_MESH_EXTERNAL_NODE_ENABLED)return;
-  meshClient.poll(millis());
-  if(meshPortOpen&&meshClient.link()==MeshtasticClient::Link::NoRadio){meshPort.end();meshPortOpen=false;showNotice(meshClient.error());}
-  static uint32_t generation=0;static uint8_t unread=0;
-  const bool radioPage=page>=Page::Radio&&page<=Page::RadioConnect;
-  if(generation!=meshClient.generation()&&!touchGuard.engaged()&&radioPage){generation=meshClient.generation();screenDirty=true;}
-  if(unread!=meshClient.unreadCount()){unread=meshClient.unreadCount();if(page==Page::Home)screenDirty=true;}
-}
 void serviceGpsBytes(void *) {
   // Bound each service call; parsing bytes is safe during rendering, while
   // accepting positions and recording tracks belongs exclusively to updateGps.
-  for (uint16_t n=0;!gpsViaGateway&&n<512 && gpsPort.available();++n) {
+  for (uint16_t n=0;n<512 && gpsPort.available();++n) {
     const int value=gpsPort.read();
     if(value<0)break;
     parseGpsByte((uint8_t)value);
   }
-  if(CONFIG_MESH_EXTERNAL_NODE_ENABLED&&meshPortOpen)for(uint16_t n=0;n<256&&meshPort.available();++n){
-    const int value=meshPort.read();if(value<0)break;meshClient.ingest((uint8_t)value,millis());
-  }
 }
 void updateGps() {
   serviceGpsBytes(nullptr);
-  pollMesh();
-  const uint32_t discoveredBaud=gpsViaGateway||gpsConfigurator.busy()?0:gpsBaudScanner.poll(millis(),gpsProtocol!=GpsProtocol::Unknown);
+  {const Perf::Scope t("mesh");meshui::poll();}
+  const uint32_t discoveredBaud=gpsConfigurator.busy()?0:gpsBaudScanner.poll(millis(),gpsProtocol!=GpsProtocol::Unknown);
   if(discoveredBaud)beginGps(discoveredBaud);
   const auto update=gpsNavigation.poll();
   const bool received=update.received,reacquired=update.reacquired;
@@ -2860,23 +3045,19 @@ void updateGps() {
   const bool utcValid=gpsNavigation.utc(utc);
   if(utcValid!=previousUtcValid&&page==Page::Daylight)screenDirty=true;
   previousUtcValid=utcValid;
-  static uint32_t shownGatewayReports=UINT32_MAX,shownGatewayRejected=UINT32_MAX;
-  if(gpsViaGateway&&page==Page::GpsSettings&&!touchGuard.engaged()&&
-     (shownGatewayReports!=meshClient.gatewayGps().reports()||shownGatewayRejected!=meshClient.gatewayGps().rejected())&&
-     millis()-lastDetailRefresh>=(lowPowerMode?5000UL:2000UL)){
-    shownGatewayReports=meshClient.gatewayGps().reports();shownGatewayRejected=meshClient.gatewayGps().rejected();
-    lastDetailRefresh=millis();screenDirty=true;
-  }
   if(newFix&&received){
     const float delta=hasAcceptedGpsPoint?distanceMeters(lastGpsPoint,point):1.0e6f;
     const float speed=isfinite(freshGpsSpeedKmph())?freshGpsSpeedKmph():0;
     const float gate=speed<CONFIG_GPS_STATIONARY_SPEED_KMPH?CONFIG_GPS_STATIONARY_DEADBAND_METERS:3;
+    // The first fixes with a weak signal can be 100 miles off. Remember a position for the next start only
+    // after a minute in which it did not jump.
+    static uint32_t lastSavedFix=0,steadySince=0;
+    if(!steadySince||delta>1000)steadySince=millis();
+    if(millis()-steadySince>=60000UL&&(!lastSavedFix||millis()-lastSavedFix>=300000UL)){
+      preferences.putInt("lastLat",point.latE6);preferences.putInt("lastLon",point.lonE6);lastSavedFix=millis();
+    }
     if(!hasAcceptedGpsPoint||delta>=gate||regained||reacquired){
       lastGpsPoint=point;hasAcceptedGpsPoint=true;
-      static uint32_t lastSavedFix=0;
-      if(!lastSavedFix||millis()-lastSavedFix>=300000UL){
-        preferences.putInt("lastLat",point.latE6);preferences.putInt("lastLon",point.lonE6);lastSavedFix=millis();
-      }
       if(following)view.center=point;
       if(sdReady&&following)maps.selectFor(view.center);
       if(sdReady&&!bootAreaFresh){
@@ -2892,7 +3073,9 @@ void updateGps() {
         navSession.stop();voice.stop();
         showNotice(navigation.lastError[0]?navigation.lastError:"Backtrack complete; recording paused");
       }
-      logTrackPoint(point);
+      {const Perf::Scope t("tracklog");logTrackPoint(point);}
+      wo::onFix(millis(),point.latE6,point.lonE6,gpsNavigation.altitudeMeters());
+      {const Perf::Scope t("bikefix");bike::onFix(millis(),point);}
       const float redrawGate=lowPowerMode?CONFIG_LOW_POWER_REDRAW_METERS:CONFIG_GPS_MIN_REDRAW_METERS;
       if(!hasRenderedPoint||distanceMeters(lastRenderedPoint,point)>=redrawGate||regained){
         if(page!=Page::Driving)screenDirty=true;lastRenderedPoint=point;hasRenderedPoint=true;
@@ -2929,8 +3112,8 @@ void selectDestination(const SearchResult &result) {
 }
 
 void beginEditor(EditTarget target,Page returnTo,const char *initial="") {
-  editTarget=target;editorReturn=returnTo;editorKeyboardPage=0;keyboardLayer=0;
-  snprintf(editText,sizeof(editText),"%s",initial);page=Page::Editor;
+  editTarget=target;editorReturn=returnTo;
+  snprintf(editText,sizeof(editText),"%s",initial);kb::begin();page=Page::Editor;
 }
 bool requireFix() {
   if(!gpsHasFix){showNotice(gpsConnection()==ReceiverStatus::State::Disconnected?"No GPS data - check receiver / wiring":"GPS connected - waiting for a trusted fix");return false;}
@@ -2951,6 +3134,7 @@ void openMapMark(const GeoPoint &point) {
   markPoint=point;markNeedsFix=false;listOffset=0;page=Page::Mark;sidebarOpen=false;
 }
 bool handlePager(uint16_t x,uint16_t y,uint8_t &offset,uint16_t total) {
+  if(scrollLists)return false;
   if(y<screenHeight()-52)return false;
   const uint8_t size=listPageSize();
   if(x<90)offset=offset>=size?offset-size:0;
@@ -3114,33 +3298,35 @@ void pollNavigation(){
 }
 void handleDrivingTouch(uint16_t x,uint16_t y){
   const DrivingDashboard::Layout layout{screenWidth(),screenHeight()};
+  const int w=layout.width,footer=layout.footer();
   if(y>=8&&y<44){
-    if(x>=8&&x<76){openHome();return;}
-    if(x>=screenWidth()-86&&x<screenWidth()-8){driveToolsReturn=Page::Driving;driveToolDirectReturn=false;page=Page::DriveTools;driveToolOffset=0;return;}
-    if(drivingScreen==2&&x>=80&&x<140){
-      // Ignore reset while moving or without a trustworthy speed sample.
-      const float speed=freshGpsSpeedKmph();
-      if(!gpsHasFix||gpsPositionRejected||!isfinite(speed)||speed>=3){showNotice("Stop with fresh GPS speed to reset trip");return;}
-      if(tripResetUntil&&(int32_t)(tripResetUntil-millis())>0){drivingTrip.reset();tripResetUntil=0;}
-      else tripResetUntil=millis()+4000;
-    }
+    if(x>=8&&x<68){openHome();return;}
+    if(x>=72&&x<124){page=Page::Map;return;}
+    if(x>=128&&x<198){cameraSound=!cameraSound;if(!cameraSound&&(cameraAudio||driveAdvisoryAudio))voice.stop();saveSettings();return;}
+    if(x>=w-72&&x<w-8){driveToolsReturn=Page::Driving;driveToolDirectReturn=false;page=Page::DriveTools;driveToolOffset=0;}
     return;
   }
-  switch(layout.bottomAction(x,y)){
-    case 0:drivingScreen=driveDashboard.cycle(drivingScreen,-1);tripResetUntil=0;break;
-    case 1:page=Page::Map;break;
-    case 2:cameraSound=!cameraSound;if(!cameraSound&&(cameraAudio||driveAdvisoryAudio))voice.stop();saveSettings();break;
-    case 3:drivingScreen=driveDashboard.cycle(drivingScreen,1);tripResetUntil=0;break;
+  if(y>=footer&&y<footer+48){  // tabs (same list and widths as DrivingMap::drawTabs)
+    unsigned shown[DrivingDashboard::Screens+1];
+    const unsigned n=DrivingMap::tabList(shown);
+    const int t=(x-8)/((w-16)/(int)n);
+    if(x>=8&&t>=0&&t<(int)n){drivingScreen=shown[t];}
+    return;
+  }
+  if(drivingScreen==2&&y>=footer-40&&y<footer-6){
+    // Ignore reset while moving or without a trustworthy speed sample.
+    const float speed=freshGpsSpeedKmph();
+    if(!gpsHasFix||gpsPositionRejected||!isfinite(speed)||speed>=3){showNotice("Stop with fresh GPS speed to reset trip");return;}
+    confirmDanger("Reset trip","The trip distance, time and speeds start again from zero.","Reset",[](){drivingTrip.reset();});
   }
 }
-void handleHomeTouch(uint16_t x,uint16_t y){handleLauncherTouch(x,y,false);}
 void handleSystemSettingsTouch(uint16_t x,uint16_t y){handleSettingsRoot(x,y);}
 void handleMapTouch(uint16_t x,uint16_t y) {
   const int16_t width=screenWidth(),height=screenHeight();
   if(sidebarOpen){
     const int16_t w=min((int16_t)272,(int16_t)(width-30));
     if(x>=w){sidebarOpen=false;return;}
-    if(y>=height-52){
+    if(!scrollLists&&y>=height-52){
       const uint8_t n=listPageSize();
       if(x<90)menuOffset=menuOffset>=n?menuOffset-n:0;
       else if(x>w-90&&menuOffset+n<kMenuCount)menuOffset+=n;
@@ -3150,32 +3336,31 @@ void handleMapTouch(uint16_t x,uint16_t y) {
     const uint8_t i=menuOffset+(y-50)/listRowHeight();
     if(i>=kMenuCount||y>=50+listPageSize()*listRowHeight())return;
     sidebarOpen=false;listOffset=0;appReturn=Page::Map;
-    switch(i){
+    switch(kMenuOrder[i]){
       case 0:settingsOffset=0;mapSettingsReturn=Page::Map;page=Page::Settings;break;
       case 1:settingsOffset=0;layerSettingsReturn=Page::Map;page=Page::Layers;break;
       case 2:if(sdReady)navigation.loadWaypoints();page=Page::Waypoints;break;
-      case 3:if(navSession.active())stopNavigation();else{pendingNavMode=NavigationSession::Mode::Gpx;navigationReturn=Page::Map;page=Page::Navigate;}break;
       case 4:if(navSession.active())stopNavigation();else{pendingNavMode=NavigationSession::Mode::Backtrack;navigationReturn=Page::Map;page=Page::Navigate;}break;
       case 5:beginEditor(EditTarget::Bookmark,Page::Map,"Map bookmark");break;
-      case 6:loadBookmarks();page=Page::Bookmarks;break;
-      case 7:populateRouteElevation();page=Page::Elevation;break;
       case 8:page=Page::Compass;lastHeading=NAN;break;
       case 9:page=Page::Health;break;
       case 10:navigation.readWeatherNote(weatherNote,sizeof(weatherNote));page=Page::Daylight;break;
-      case 11:page=Page::Emergency;break;
       case 12:startNewHike();break;
       case 13:settingsOffset=0;appReturn=Page::Map;page=Page::SystemSettings;break;
       case 14:page=Page::Legend;break;
       case 15:openHome();break;
+      case 16:trails::toggleRecording();break;
+      case 17:mapdlui::open(Page::Map);break;
     }return;
   }
-  if(destination.active&&x>=12&&x<56&&y>=height-(gloveControls?60:49)){
+  if(destination.active&&x>=12&&x<56&&y>=height-(gloveControls?70:54)){
     stopNavigation();destination.active=false;return;
   }
-  if(y>=height-(gloveControls?60:44)&&x>=width-100){
-    if(navSession.active())stopNavigation();else if(destination.active){pendingNavMode=NavigationSession::Mode::Driving;navigationReturn=Page::Map;page=Page::Navigate;}
-    else page=Page::Emergency;return;
+  if(onMapAction(x,y)){
+    if(navSession.active())stopNavigation();else{pendingNavMode=NavigationSession::Mode::Driving;navigationReturn=Page::Map;page=Page::Navigate;}
+    return;
   }
+  if(trails::recordPillTap(x,y))return;
   if(y<(gloveControls?56:42)&&x<44){sidebarOpen=true;mapGesture.active=false;return;}
   if(y<(gloveControls?56:42)&&x>=44&&x<(isPortrait()?136:170)){page=Page::Search;refreshSearch();return;}
   const int16_t size=touchTargetSize(),cx=width-size-8;
@@ -3220,28 +3405,17 @@ void handleSettingsTouch(uint16_t x,uint16_t y) {
   saveSettings();
 }
 void handleOptionsTouch(uint16_t x,uint16_t y){
-  const bool gpsOption=optionKind>=UiOptions::Kind::GpsSource;
+  const bool gpsOption=optionKind>=UiOptions::Kind::GpsBaud;
   if(y<48&&x<100){page=gpsOption?Page::GpsSettings:optionReturn;return;}
   if(handlePager(x,y,optionOffset,UiOptions::count(optionKind))||y<50||y>=50+listPageSize()*listRowHeight())return;
   const uint8_t index=optionOffset+(y-50)/listRowHeight();if(index>=UiOptions::count(optionKind))return;
   switch(optionKind){
-    case UiOptions::Kind::GpsSource:
-      if(index&&!wifiEnabled){showNotice("Gateway radio setup is disabled for now");return;}
-      if(index&&!CONFIG_MESH_EXTERNAL_NODE_ENABLED){showNotice("Enable the external node client in config.h first");return;}
-      if(!index&&meshPortOpen&&!GpsPins::separate(gpsRxPin,gpsTxPin,meshRxPin,meshTxPin)){
-        showNotice("Disconnect/reassign the radio before direct GPS");return;}
-      if(gpsViaGateway!=(index==1)){
-        stopNavigation();trackBreakNext=true;gpsViaGateway=index==1;autoDetectGps();
-        showNotice(gpsViaGateway?"XIAO GPS: configure PROTO, then Connect":"Direct GPS UART selected");
-      }settingsOffset=0;break;
     case UiOptions::Kind::Orientation:setDisplayRotation(index);settingsOffset=0;break;
     case UiOptions::Kind::Units:imperialUnits=index==1;break;
     case UiOptions::Kind::Theme:setManualTheme(index);break;
+    case UiOptions::Kind::Keyboard:keyboardLayout=index;break;
     case UiOptions::Kind::LocalTime:utcOffsetMinutes=UiOptions::zones[index].minutes;autoZone=false;break;
     case UiOptions::Kind::Volume:voiceVolume=index*20;if(!voiceVolume)voice.stop();break;
-    case UiOptions::Kind::MeshBaud:
-      if(meshPortOpen){showNotice("Disconnect the radio before changing UART baud");return;}
-      meshBaud=UiOptions::bauds[index];break;
     case UiOptions::Kind::GpsBaud:gpsPreferredBaud=UiOptions::bauds[index];autoDetectGps();break;
     case UiOptions::Kind::GpsReceiverBaud:gpsReceiverBaud=UiOptions::bauds[index];requestGpsConfig(GpsConfigurator::Operation::Baud,gpsReceiverBaud);break;
     case UiOptions::Kind::GpsRate:gpsRequestedHz=UiOptions::rates[index];requestGpsConfig(GpsConfigurator::Operation::Rate,gpsRequestedHz);break;
@@ -3255,14 +3429,8 @@ void handleGpsSettingsTouch(uint16_t x,uint16_t y){
   if(handlePager(x,y,settingsOffset,gpsSettingCount())||y<50||y>=50+listPageSize()*listRowHeight())return;
   const uint8_t entry=settingsOffset+(y-50)/listRowHeight();if(entry>=gpsSettingCount())return;
   if(gpsConfigurator.busy()){showNotice("Wait for the current GPS command");return;}
-  if(!entry){optionKind=UiOptions::Kind::GpsSource;optionOffset=0;page=Page::Options;return;}
-  if(gpsViaGateway){
-    if(entry==2){if(!wifiEnabled)showNotice("Use Direct UART while radio setup is disabled");else if(meshPortOpen)disconnectMesh();else page=Page::RadioConnect;}
-    else if(entry==3)showNotice("XIAO g1 firmware; GPS RX44 TX43, Enabled, 1s; fixed off");
-    return;
-  }
-  const uint8_t i=entry-1;
-  if(i<2){editingMeshPin=false;editingGpsTx=i==1;gpioReplace=true;snprintf(gpioNumber,sizeof(gpioNumber),"%d",editingGpsTx?gpsTxPin:gpsRxPin);page=Page::NumberPad;return;}
+  const uint8_t i=entry;
+  if(i<2){editingGpsTx=i==1;gpioReplace=true;snprintf(gpioNumber,sizeof(gpioNumber),"%d",editingGpsTx?gpsTxPin:gpsRxPin);page=Page::NumberPad;return;}
   if(i==2){gpsAutoBaud=!gpsAutoBaud;saveSettings();autoDetectGps();return;}
   if(i==4){if(gpsTxPin<0){showNotice("Choose an ESP TX pin first");return;}gpsCommands=!gpsCommands;saveSettings();autoDetectGps();return;}
   if(i==5){requestGpsConfig(GpsConfigurator::Operation::Probe,0);return;}
@@ -3275,8 +3443,8 @@ void handleGpsSettingsTouch(uint16_t x,uint16_t y){
   optionOffset=0;page=Page::Options;
 }
 void handleNumberPadTouch(uint16_t x,uint16_t y){
-  if(y<48&&x<100){page=editingMeshPin?Page::RadioSettings:Page::GpsSettings;return;}
-  if(editingGpsTx&&!editingMeshPin&&x>=screenWidth()-92&&y>=50&&y<90){snprintf(gpioNumber,sizeof(gpioNumber),"-1");return;}
+  if(y<48&&x<100){page=Page::GpsSettings;return;}
+  if(editingGpsTx&&x>=screenWidth()-92&&y>=50&&y<90){snprintf(gpioNumber,sizeof(gpioNumber),"-1");return;}
   const int16_t width=(screenWidth()-32)/3;
   if(y<120||y>=288||x<10)return;
   const uint8_t col=(x-10)/(width+4),row=(y-120)/42;if(col>=3||((x-10)%(width+4))>=width)return;
@@ -3284,15 +3452,9 @@ void handleNumberPadTouch(uint16_t x,uint16_t y){
   if(key==9){gpioReplace=false;if(n)gpioNumber[n-1]=0;return;}
   if(key==11){
     if(!n){showNotice("Enter a GPIO number");return;}
-    if(editingMeshPin){
-      const int value=atoi(gpioNumber),rx=editingGpsTx?meshRxPin:value,tx=editingGpsTx?value:meshTxPin;
-      if(meshPortOpen){showNotice("Disconnect the radio before editing its pins");return;}
-      if(!GpsPins::radioPair(rx,tx,gpsViaGateway?-1:gpsRxPin,gpsViaGateway?-1:gpsTxPin)){showNotice("Radio pin conflict / unsafe RX; default RX44 TX43");return;}
-      meshRxPin=rx;meshTxPin=tx;saveSettings();page=Page::RadioSettings;return;
-    }
     const int value=atoi(gpioNumber),rx=editingGpsTx?gpsRxPin:value,tx=editingGpsTx?value:gpsTxPin;
     if(!GpsPins::pair(rx,tx)){showNotice("Pin unavailable, input-only, or already assigned");return;}
-    if(meshPortOpen&&!GpsPins::separate(rx,tx,meshRxPin,meshTxPin)){showNotice("Disconnect/reassign the radio before using its pins");return;}
+    if(meshPortOpen&&!GpsPins::separate(rx,tx,CONFIG_MESH_RX_PIN,CONFIG_MESH_TX_PIN)){showNotice("Disconnect/reassign the radio before using its pins");return;}
     gpsRxPin=rx;gpsTxPin=tx;if(tx<0)gpsCommands=false;
     saveSettings();autoDetectGps();page=Page::GpsSettings;return;
   }
@@ -3325,28 +3487,33 @@ void handleWaypointsTouch(uint16_t x,uint16_t y){
   const unsigned row=listOffset+(y-50)/listRowHeight();if(row>navigation.waypointCount)return;
   if(!row){if(gpsHasFix)openMark();else openMapMark(view.center);return;}
   const uint8_t index=waypointRow(row-1);
-  if(x>=screenWidth()-60){waypointSelected=index;waypointDeleteUntil=0;listOffset=0;page=Page::WaypointActions;return;}
+  if(x>=screenWidth()-60){waypointSelected=index;listOffset=0;page=Page::WaypointActions;return;}
   const auto &w=navigation.waypoints[index];previewDestination(w.point,w.label);
   view.center=w.point;view.metersPerPixel=constrain(CONFIG_WAYPOINT_METERS_PER_PIXEL,CONFIG_MIN_METERS_PER_PIXEL,CONFIG_MAX_METERS_PER_PIXEL);
   following=false;if(sdReady)maps.selectFor(view.center);page=Page::Map;
 }
 void handleEditorTouch(uint16_t x,uint16_t y) {
   if(y<48&&x<100){page=editorReturn;if(page==Page::Search)refreshSearch();return;}
-  size_t n=strlen(editText);
   const size_t cap=editTarget==EditTarget::RenameWaypoint?39:editTarget==EditTarget::DriveFence?31:editTarget==EditTarget::Waypoint?39:editTarget==EditTarget::Bookmark?27:
-                   editTarget==EditTarget::Search?sizeof(searchQuery)-1:editTarget==EditTarget::WifiPassword?63:sizeof(editText)-1;
-  if(y>=screenHeight()-58){
-    const int16_t w=(screenWidth()-40)/4;
-    if(x<16+w){advanceKeyboardLayer();}
-    else if(x<24+2*w){if(n<cap){editText[n]=' ';editText[n+1]=0;}}
-    else if(x<32+3*w){if(n)editText[n-1]=0;}
-    else if(x>=32+3*w){
+                   editTarget==EditTarget::Search?sizeof(searchQuery)-1:editTarget==EditTarget::WifiPassword?63:editTarget==EditTarget::WeatherCity?27:editTarget==EditTarget::Chat?140:(editTarget==EditTarget::ChatUrl||editTarget==EditTarget::ChatKey)?95:editTarget==EditTarget::ChatModel?39:editTarget==EditTarget::ChatRename?30:editTarget==EditTarget::TrailRename?29:editTarget==EditTarget::TrailSearch||editTarget==EditTarget::BikeSearch?23:editTarget==EditTarget::TrailFolderNew?23:editTarget==EditTarget::MapSearch?40:sizeof(editText)-1;
+  if(kb::tap(x,y,cap)){
       if(editTarget==EditTarget::Waypoint)markWaypoint(NavigationData::WaypointType::Custom,editText[0]?editText:"Custom pin");
       else if(editTarget==EditTarget::Bookmark){if(saveBookmark(editText)){loadBookmarks();page=Page::Map;}}
       else if(editTarget==EditTarget::Search){
         snprintf(searchQuery,sizeof(searchQuery),"%s",editText);refreshSearch();page=Page::Search;
       }
-      else if(editTarget==EditTarget::MeshMessage){snprintf(meshDraft,sizeof(meshDraft),"%s",editText);page=Page::RadioConfirm;}
+      else if(editTarget==EditTarget::WeatherCity){wx::startSearch();}
+      else if(editTarget==EditTarget::ChatRename){snprintf(chatui::actionTitle,sizeof(chatui::actionTitle),"%s",editText[0]?editText:"Conversation");ChatStore::cleanTitle(chatui::actionTitle);if(!ChatStore::rename(chatui::actionId,chatui::actionTitle,sdReady))showNotice("Could not rename");else if(chatui::currentId==chatui::actionId)snprintf(chatui::currentTitle,sizeof(chatui::currentTitle),"%s",chatui::actionTitle);page=Page::ChatActions;}
+      else if(editTarget==EditTarget::MapSearch)mapdlui::submit(editText);
+      else if(editTarget==EditTarget::TrailRename)trails::applyRename(editText);
+      else if(editTarget==EditTarget::TrailFolderNew)trails::applyFolderNew(editText);
+      else if(editTarget==EditTarget::TrailSearch)trails::applySearch(editText);
+      else if(editTarget==EditTarget::BikeSearch)bike::applySearch(editText);
+      else if(editTarget==EditTarget::Chat){chatui::submit(editText);page=Page::Chat;}
+      else if(editTarget==EditTarget::ChatUrl){snprintf(Chat::settings.url,sizeof(Chat::settings.url),"%s",editText);size_t u=strlen(Chat::settings.url);while(u&&Chat::settings.url[u-1]=='/')Chat::settings.url[--u]=0;saveSettings();page=Page::ChatSetup;}
+      else if(editTarget==EditTarget::ChatModel){snprintf(Chat::settings.model,sizeof(Chat::settings.model),"%s",editText);saveSettings();page=Page::ChatSetup;}
+      else if(editTarget==EditTarget::ChatKey){snprintf(Chat::settings.key,sizeof(Chat::settings.key),"%s",editText);saveSettings();page=Page::ChatSetup;}
+      else if(editTarget==EditTarget::Mesh){meshui::finishEditor(editText);}
       else if(editTarget==EditTarget::WifiPassword){
         WifiLink::connect(WifiLink::state.pendingSsid,editText);page=Page::Wifi;showNotice("Connecting to Wi-Fi");
       }
@@ -3365,118 +3532,6 @@ void handleEditorTouch(uint16_t x,uint16_t y) {
         if(navigation.saveWeatherNote(editText)){snprintf(weatherNote,sizeof(weatherNote),"%s",editText);page=Page::Daylight;}
         else showNotice(navigation.lastError);
       }
-    }return;
-  }
-  const int16_t top=screenHeight()-216;if(y<top||y>=top+152)return;
-  if(gloveControls){
-    const char *keys=gloveKeys(keyboardLayer);
-    const uint8_t row=(y-top)/50;const int16_t kw=(screenWidth()-16)/6;
-    if(x<8||x>=8+kw*6||row>=3)return;
-    const size_t i=editorKeyboardPage*18+row*6+(x-8)/kw;
-    if(i<strlen(keys)&&n<cap){editText[n]=keys[i];editText[n+1]=0;}return;
-  }
-  const char *const *rows=keyboardRows(keyboardLayer);
-  const uint8_t row=(y-top)/38,length=strlen(rows[row]);const int16_t kw=(screenWidth()-16)/length;
-  if(x<8)return;const uint8_t i=(x-8)/kw;
-  if(i<length&&n<cap){editText[n]=rows[row][i];editText[n+1]=0;}
-}
-bool meshDraftFor(uint32_t recipient,Page returnTo){
-  if(meshDraft[0]&&meshRecipient!=recipient){
-    showNotice("Review or clear the existing draft first");page=Page::RadioConfirm;return false;
-  }
-  meshRecipient=recipient;meshConfirmReturn=returnTo;return true;
-}
-void handleRadioTouch(uint16_t x,uint16_t y){
-  if(y<48&&x<100){
-    if(page==Page::Radio)page=appReturn;
-    else if(page==Page::RadioMessage)page=Page::RadioInbox;
-    else if(page==Page::RadioNode)page=Page::RadioNodes;
-    else if(page==Page::RadioChannels)page=meshChannelReturn;
-    else if(page==Page::RadioConfirm)page=meshConfirmReturn;
-    else page=Page::Radio;
-    listOffset=settingsOffset=0;return;
-  }
-  if(!CONFIG_MESH_EXTERNAL_NODE_ENABLED)return;
-  if(page==Page::RadioConnect){
-    if(y>=screenHeight()-58&&x>=12&&x<screenWidth()-12){connectMesh();page=Page::Radio;listOffset=0;}
-    return;
-  }
-  if(page==Page::RadioConfirm){
-    if(y<screenHeight()-58)return;const int16_t w=(screenWidth()-48)/4;
-    if(x>=12&&x<12+w)beginEditor(EditTarget::MeshMessage,Page::RadioConfirm,meshDraft);
-    else if(x>=20+w&&x<20+2*w){meshChannelReturn=Page::RadioConfirm;listOffset=0;page=Page::RadioChannels;}
-    else if(x>=28+2*w&&x<28+3*w){meshDraft[0]=0;page=Page::Radio;listOffset=0;showNotice("Message draft cleared");}
-    else if(x>=36+3*w&&x<36+4*w){
-      if(meshClient.sendText(meshRecipient,meshChannel,meshDraft,gpsNavigation.utcEpoch(),millis())){
-        meshDraft[0]=0;listOffset=0;page=Page::RadioInbox;showNotice("Submitted to radio; not a delivery confirmation");
-      }else showNotice(meshClient.error());
-    }return;
-  }
-  if(page==Page::RadioMessage){
-    if(y<screenHeight()-58)return;const auto *m=meshClient.findMessage(meshSelectedMessage);if(!m)return;
-    const uint32_t recipient=m->outgoing?m->to:m->from;
-    if(!meshDraftFor(recipient,Page::RadioMessage))return;
-    meshChannel=m->channel;beginEditor(EditTarget::MeshMessage,Page::RadioConfirm,meshDraft);return;
-  }
-  if(page==Page::RadioNode){
-    const auto *node=meshClient.findNode(meshSelectedNode);if(!node){showNotice("Node report no longer cached");return;}
-    if(y>=screenHeight()-58){if(meshDraftFor(node->id,Page::RadioNode))beginEditor(EditTarget::MeshMessage,Page::RadioConfirm,meshDraft);}
-    else if(y>=screenHeight()-108){
-      if(!node->hasPosition){showNotice("This node has no usable reported location");return;}
-      char name[48],label[40];meshName(node->id,name,sizeof(name));snprintf(label,sizeof(label),"Mesh report: %.25s",name);
-      previewDestination(node->point,label);view.metersPerPixel=CONFIG_WAYPOINT_METERS_PER_PIXEL;
-      if(sdReady)maps.selectFor(view.center);showNotice("Reported location may be stale - verify its time");
-    }return;
-  }
-  uint8_t &offset=page==Page::RadioSettings?settingsOffset:listOffset;
-  const uint16_t total=page==Page::Radio?kMeshHubCount:page==Page::RadioSettings?kMeshSettingCount:
-      page==Page::RadioNodes?meshClient.nodeCount():page==Page::RadioChannels?8:meshClient.messageCount();
-  if(handlePager(x,y,offset,total)||y<50||y>=50+listPageSize()*listRowHeight())return;
-  const uint8_t i=offset+(y-50)/listRowHeight();if(i>=total)return;
-  if(page==Page::Radio){
-    switch(i){
-      case 0:if(meshPortOpen)disconnectMesh();else page=Page::RadioConnect;break;
-      case 1:loadMeshHistory();listOffset=0;page=Page::RadioInbox;break;
-      case 2:
-        if(meshDraft[0]){meshConfirmReturn=Page::Radio;page=Page::RadioConfirm;}
-        else if(meshDraftFor(MeshtasticClient::Broadcast,Page::Radio))beginEditor(EditTarget::MeshMessage,Page::RadioConfirm);
-        break;
-      case 3:listOffset=0;page=Page::RadioNodes;break;
-      case 4:{
-        if(!gpsHasFix||gpsPositionRejected){showNotice("Fresh accepted GPS fix required for sharing");return;}
-        if(meshDraft[0]){page=Page::RadioConfirm;showNotice("Review or clear your existing draft first");return;}
-        char date[48];meshTime(gpsNavigation.utcEpoch(),date,sizeof(date));
-        snprintf(meshDraft,sizeof(meshDraft),"GPS snapshot: %.6f, %.6f at %s",lastGpsPoint.latE6/1000000.0,lastGpsPoint.lonE6/1000000.0,date);
-        meshRecipient=MeshtasticClient::Broadcast;meshConfirmReturn=Page::Radio;page=Page::RadioConfirm;break;
-      }
-      case 5:meshChannelReturn=Page::Radio;listOffset=0;page=Page::RadioChannels;break;
-      case 6:settingsOffset=0;page=Page::RadioSettings;break;
-    }return;
-  }
-  if(page==Page::RadioInbox){
-    meshSelectedMessage=meshMessageRows[i];if(!meshClient.findMessage(meshSelectedMessage)){showNotice("That message is no longer in the inbox");return;}
-    meshClient.markRead(meshSelectedMessage);page=Page::RadioMessage;return;
-  }
-  if(page==Page::RadioNodes){
-    meshSelectedNode=meshNodeRows[i];if(!meshClient.findNode(meshSelectedNode)){showNotice("That node report is no longer cached");return;}
-    page=Page::RadioNode;return;
-  }
-  if(page==Page::RadioChannels){
-    if(!meshClient.channel(i).known||!meshClient.channel(i).enabled){showNotice("Connect and choose an enabled radio channel");return;}
-    meshChannel=i;saveSettings();page=meshChannelReturn;listOffset=0;return;
-  }
-  if(page==Page::RadioSettings){
-    if(i==3){
-      meshSaveHistory=!meshSaveHistory;saveSettings();
-      if(meshSaveHistory){loadMeshHistory();for(uint8_t j=0;j<meshClient.messageCount();++j)saveMeshMessage(*meshClient.message(j),nullptr);
-        showNotice(meshHistoryFailed?"Chat log needs attention; RAM inbox still works":"Chat history saved on SD without encryption");}
-      return;
-    }
-    if(i==4){showNotice("RX drops can mean missed messages; reconnect to resync");return;}
-    if(meshPortOpen){showNotice("Disconnect the radio before editing its UART");return;}
-    if(i<2){editingMeshPin=true;editingGpsTx=i==1;gpioReplace=true;
-      snprintf(gpioNumber,sizeof(gpioNumber),"%d",editingGpsTx?meshTxPin:meshRxPin);page=Page::NumberPad;
-    }else{optionKind=UiOptions::Kind::MeshBaud;optionReturn=Page::RadioSettings;optionOffset=0;page=Page::Options;}
   }
 }
 void handleDetailTouch(uint16_t x,uint16_t y) {
@@ -3484,7 +3539,7 @@ void handleDetailTouch(uint16_t x,uint16_t y) {
   if(page==Page::Health){
     if(handlePager(x,y,listOffset,kGpsHubCount)||y<50||y>=50+listPageSize()*listRowHeight())return;
     const uint8_t i=listOffset+(y-50)/listRowHeight();
-    if(i==1)page=Page::Coordinates;else if(i==2){page=Page::GpsSettings;gpsSettingsReturn=Page::Health;settingsOffset=0;}else if(i==0){healthDetailsReturn=Page::Health;page=Page::HealthDetails;}
+    if(i==1){page=Page::Coordinates;}else if(i==2){page=Page::GpsSettings;gpsSettingsReturn=Page::Health;settingsOffset=0;}else if(i==0){healthDetailsReturn=Page::Health;page=Page::HealthDetails;}
     listOffset=0;return;
   }
   if(page==Page::Device){
@@ -3509,10 +3564,8 @@ void handleDetailTouch(uint16_t x,uint16_t y) {
     if(y>=screenHeight()-50){if(gpsHasFix)openMark();else openMapMark(displayedPosition());}
     else if(y>=screenHeight()-100)exportCoordinates();
   }else if(page==Page::Daylight&&y>=screenHeight()-50){
-    if(x<screenWidth()/2){
-      if(!WifiLink::connected())showNotice("Join a Wi-Fi network first");
-      else if(!weatherRequested){weatherRequested=true;showNotice("Downloading 14-day weather...");}
-    }else beginEditor(EditTarget::Weather,Page::Daylight,weatherNote);
+    if(x<screenWidth()/2)wx::open();
+    else beginEditor(EditTarget::Weather,Page::Daylight,weatherNote);
   }
   else if(page==Page::Compass&&y>=screenHeight()-56){
     const auto calibration=Backcountry::compassCalibration();
@@ -3533,7 +3586,7 @@ void handleDetailTouch(uint16_t x,uint16_t y) {
 
 void handleSearchTouch(uint16_t x, uint16_t y) {
   if(y<48&&x<100){page=Page::Map;return;}
-  if(y>=48&&y<94){beginEditor(EditTarget::Search,Page::Search,searchQuery);return;}
+  if(y>=48&&y<94){if(WifiLink::connected()&&x>=screenWidth()-126){online::request();return;}beginEditor(EditTarget::Search,Page::Search,searchQuery);return;}
   const uint8_t rows=(screenHeight()-152)/listRowHeight(),total=searchQuery[0]?searchCount:6;
   if(y>=screenHeight()-52){
     if(x<90)listOffset=listOffset>=rows?listOffset-rows:0;
@@ -3552,8 +3605,8 @@ void handleSearchTouch(uint16_t x, uint16_t y) {
 
 bool isMapControl(uint16_t x,uint16_t y) {
   if(sidebarOpen||y<(gloveControls?56:42))return true;
-  if(destination.active&&x>=12&&x<56&&y>=screenHeight()-(gloveControls?60:49))return true;
-  if(y>=screenHeight()-(gloveControls?60:44)&&x>=screenWidth()-100)return true;
+  if(destination.active&&x>=12&&x<56&&y>=screenHeight()-(gloveControls?70:54))return true;
+  if(onMapAction(x,y))return true;
   const int16_t size=touchTargetSize(),cx=screenWidth()-size-8;
   const int16_t cy=screenHeight()-(gloveControls?196:158),bh=gloveControls?58:38,gap=gloveControls?6:4;
   return (x>=cx&&y>=cy&&y<cy+2*bh+gap)||
@@ -3570,26 +3623,106 @@ void pollCompassCalibration() {
     lastCalibrationDraw=after.samples;screenDirty=true;
   }
 }
-void pollTouch() {
-  uint16_t x=0,y=0;
-  const auto touch=capacitiveTouch.read(x,y,screenRotation,CONFIG_TOUCH_SWAP_AXES,
-                                       CONFIG_TOUCH_INVERT_X,CONFIG_TOUCH_INVERT_Y);
+// ---- scrolling lists -------------------------------------------------------------------------
+// A touch on a list is held until it is known whether it is a tap or a drag. A drag moves the
+// list one row per row-height of finger travel; a tap runs the page's own handler on release.
+struct ListTouch{bool active=false,dragging=false;uint16_t x=0,y=0;uint8_t startOffset=0;Page page=Page::Home;};
+ListTouch lt;
+void dispatchPageTouch(uint16_t x,uint16_t y);
+bool scrollCapture(uint16_t x,uint16_t y){
+  if(!scrollLists||!gScroll.valid||gScroll.page!=page||!gScroll.offset)return false;
+  if(y<50||y>=screenHeight()-12)return false;
+  if(page==Page::Map&&(!sidebarOpen||x>=min((int)272,(int)screenWidth()-30)))return false;
+  lt.active=true;lt.dragging=false;lt.x=x;lt.y=y;lt.startOffset=*gScroll.offset;lt.page=page;return true;
+}
+void trackListScroll(bool down,uint16_t x,uint16_t y){
+  if(!lt.active)return;
+  if(page!=lt.page||!gScroll.valid||gScroll.page!=page){lt.active=false;return;}
+  if(down){
+    const int dy=(int)lt.y-(int)y;
+    if(!lt.dragging&&abs(dy)>12)lt.dragging=true;
+    if(lt.dragging){
+      const int maxOff=max(0,(int)gScroll.total-(int)gScroll.size);
+      const int off=constrain((int)lt.startOffset+dy/(int)listRowHeight(),0,maxOff);
+      if(off!=*gScroll.offset){*gScroll.offset=(uint8_t)off;screenDirty=true;}
+    }
+    return;
+  }
+  lt.active=false;
+  if(lt.dragging)return;
+  const Page before=page;const bool beforeSidebar=sidebarOpen;
+  dispatchPageTouch(lt.x,lt.y);screenDirty=true;
+  if(page!=before||sidebarOpen!=beforeSidebar){touchGuard.lock(millis());touchWasDown=false;}
+}
+// Runs the touch handler of the current page.
+void dispatchPageTouch(uint16_t x,uint16_t y){
+  switch(page){
+    case Page::Home:break; // handled by homeTouch() so a swipe is not a tap
+    case Page::HomeSettings:handleHomeSettings(x,y);break;
+    case Page::HomeArrange:handleHomeArrange(x,y);break;
+    case Page::AppsSettings:handleAppsSettings(x,y);break;
+    case Page::AppSettings:handleAppSettings(x,y);break;
+    case Page::WaypointActions:handleWaypointActions(x,y);break;
+    case Page::Driving:handleDrivingTouch(x,y);break;
+    case Page::DriveTools:handleDriveToolsTouch(x,y);break;
+    case Page::DriveTool:handleDriveToolTouch(x,y);break;
+    case Page::SystemSettings:handleSystemSettingsTouch(x,y);break;
+    case Page::Navigate:handleNavigateTouch(x,y);break;
+    case Page::MeshHome:case Page::MeshThread:case Page::MeshNodes:case Page::MeshNode:case Page::MeshChannels:case Page::MeshDirect:case Page::MeshChannel:
+    case Page::MeshChannelEdit:case Page::MeshShare:case Page::MeshSettings:case Page::MeshPick:case Page::MeshSetup:case Page::MeshQuick:
+    case Page::MeshConfirm:meshui::touch(x,y);break;
+    case Page::Map:handleMapTouch(x,y);break;
+    case Page::Settings:handleSettingsTouch(x,y);break;
+    case Page::Layers:handleSettingsTouch(x,y);break;
+    case Page::Options:handleOptionsTouch(x,y);break;
+    case Page::GpsSettings:handleGpsSettingsTouch(x,y);break;
+    case Page::NumberPad:handleNumberPadTouch(x,y);break;
+    case Page::Search:handleSearchTouch(x,y);break;
+    case Page::Bookmarks:handleBookmarksTouch(x,y);break;
+    case Page::Mark:handleMarkTouch(x,y);break;
+    case Page::Waypoints:handleWaypointsTouch(x,y);break;
+    case Page::Editor:handleEditorTouch(x,y);break;
+    case Page::Setup:handleSetupTouch(x,y);break;
+    case Page::Wifi:handleWifiTouch(x,y);break;
+    case Page::WifiNetwork:handleWifiNetworkTouch(x,y);break;
+    case Page::GeneralSettings:handleGeneralSettings(x,y);break;
+    case Page::PowerSettings:handlePowerSettings(x,y);break;
+    case Page::PhoneHotspot:handlePhoneHotspotTouch(x,y);break;
+    case Page::Weather:case Page::WeatherCity:case Page::WeatherAdd:wx::press(x,y);break;
+    case Page::CameraData:online::tapCamera(x,y);break;
+    case Page::MapDownload:mapdlui::press(x,y);break;
+    case Page::OnlineResults:online::tapResults(x,y);break;
+    case Page::Chat:case Page::ChatSetup:case Page::ChatHome:case Page::ChatActions:chatui::press(x,y);break;
+    case Page::Calc:case Page::Graph:case Page::ChatMath:mathui::pressAny(x,y);break;
+    case Page::Workout:wo::press(x,y);break;
+    case Page::Bike:bike::press(x,y);break;
+    case Page::Autostart:handleAutostart(x,y);break;
+    case Page::HelpHome:help::tapHome(x,y);break;
+    case Page::HelpTopic:help::press(x,y);break;
+    case Page::Trails:case Page::TrailView:case Page::TrailEdit:trails::press(x,y);break;
+    default:handleDetailTouch(x,y);break;
+  }
+}
+// Handles one touch sample. Returns true when a press or a release was acted on.
+bool handleTouchSample(CapacitiveTouch::Result touch,uint16_t x,uint16_t y,uint32_t at) {
   if(touch==CapacitiveTouch::Result::Invalid){
+    lt.active=false;
     touchGuard.lock(millis());
     if(qualitySliderActive){preferences.putUChar("quality",mapQuality);qualitySliderActive=false;}
-    mapGesture.active=false;touchWasDown=false;lastMapTap=0;return;
+    mapGesture.active=false;touchWasDown=false;lastMapTap=0;return false;
   }
   const bool rawDown=touch==CapacitiveTouch::Result::Pressed;
-  if(rawDown){if(y<tft.contentOffset()){touchGuard.lock(millis());touchWasDown=false;return;}y-=tft.contentOffset();}
+  if(rawDown){if(y<tft.contentOffset()){touchGuard.lock(millis());touchWasDown=false;return false;}y-=tft.contentOffset();}
   static uint16_t lastX=0,lastY=0;
   if(rawDown){lastX=x;lastY=y;}else{x=lastX;y=lastY;}
-  const auto guarded=touchGuard.update(rawDown,true,millis());
+  if(rawDown&&!touchGuard.engaged()&&int32_t(at-pageShownAt)<0)touchGuard.lock(at);
+  const auto guarded=touchGuard.update(rawDown,true,at);
   const bool down=guarded.down;
   if(alertDialog.active){
     // A modal dialog takes all taps until one of its buttons is pressed.
-    if(guarded.pressed)handleAlertTouch(x,y);
+    if(guarded.pressed){Perf::pressHandled((int)page);handleAlertTouch(x,y);}
     mapGesture.active=false;waypointDragging=false;
-    touchWasDown=down;return;
+    touchWasDown=down;return guarded.pressed||guarded.released;
   }
   if(qualitySliderActive){
     if(down&&page==Page::Settings){
@@ -3597,57 +3730,42 @@ void pollTouch() {
       if(value!=mapQuality){mapQuality=value;screenDirty=true;}
     }else{preferences.putUChar("quality",mapQuality);qualitySliderActive=false;}
     touchWasDown=down;
-    return;
+    return guarded.pressed||guarded.released;
   }
   if(guarded.pressed){
+    Perf::pressHandled((int)page);
     const Page beforePage=page;const bool beforeSidebar=sidebarOpen;
-    if(page!=Page::Home&&y>=screenHeight()-12&&x>=screenWidth()/2-42&&x<=screenWidth()/2+42){openHome();}
+    if(page!=Page::Home&&(page==Page::Bike?y>=screenHeight()-16&&abs((int)x-screenWidth()/2)<=kHomeZoneHalf:inHomeZone(x,y))){openHome();}
     else if(page==Page::Map&&waypointMoving){waypointMovePress(x,y);}
     else if(page==Page::Map&&!isMapControl(x,y)){
       mapGesture=MapGesture{};mapGesture.active=true;mapGesture.startX=mapGesture.x=x;
       mapGesture.startY=mapGesture.y=y;mapGesture.started=millis();mapGesture.origin=view;
-    }else switch(page){
-      case Page::Home:handleHomeTouch(x,y);break;
-      case Page::Other:handleLauncherTouch(x,y,true);break;
-      case Page::AppsSettings:handleAppsSettings(x,y);break;
-      case Page::AppSettings:handleAppSettings(x,y);break;
-      case Page::WaypointActions:handleWaypointActions(x,y);break;
-      case Page::Driving:handleDrivingTouch(x,y);break;
-      case Page::DriveTools:handleDriveToolsTouch(x,y);break;
-      case Page::DriveTool:handleDriveToolTouch(x,y);break;
-      case Page::SystemSettings:handleSystemSettingsTouch(x,y);break;
-      case Page::Navigate:handleNavigateTouch(x,y);break;
-      case Page::Radio:case Page::RadioInbox:case Page::RadioMessage:case Page::RadioNodes:
-      case Page::RadioNode:case Page::RadioSettings:case Page::RadioChannels:case Page::RadioConfirm:case Page::RadioConnect:handleRadioTouch(x,y);break;
-      case Page::Map:handleMapTouch(x,y);break;
-      case Page::Settings:handleSettingsTouch(x,y);break;
-      case Page::Layers:handleSettingsTouch(x,y);break;
-      case Page::Options:handleOptionsTouch(x,y);break;
-      case Page::GpsSettings:handleGpsSettingsTouch(x,y);break;
-      case Page::NumberPad:handleNumberPadTouch(x,y);break;
-      case Page::Search:handleSearchTouch(x,y);break;
-      case Page::Bookmarks:handleBookmarksTouch(x,y);break;
-      case Page::Mark:handleMarkTouch(x,y);break;
-      case Page::Waypoints:handleWaypointsTouch(x,y);break;
-      case Page::Editor:handleEditorTouch(x,y);break;
-      case Page::Setup:handleSetupTouch(x,y);break;
-      case Page::Wifi:handleWifiTouch(x,y);break;
-      case Page::WifiNetwork:handleWifiNetworkTouch(x,y);break;
-      case Page::GeneralSettings:handleGeneralSettings(x,y);break;
-      case Page::PowerSettings:handlePowerSettings(x,y);break;
-      case Page::PhoneHotspot:handlePhoneHotspotTouch(x,y);break;
-      default:handleDetailTouch(x,y);break;
-    }
+    }else if(scrollCapture(x,y)){
+    }else dispatchPageTouch(x,y);
     if(!mapGesture.active)screenDirty=true;
     if(page!=beforePage||sidebarOpen!=beforeSidebar){
-      touchGuard.lock(millis());touchWasDown=false;mapGesture.active=false;return;
+      touchGuard.lock(millis());touchWasDown=false;mapGesture.active=false;return true;
     }
+  }
+  wx::track(down,x,y);
+  chatui::track(down,x,y);
+  mathui::track(down,x,y);
+  wo::track(down,x,y);
+  bike::track(down,x,y);
+  help::track(down,x,y);
+  trails::track(down,x,y);
+  meshui::track(down,x,y);
+  trackListScroll(down,x,y);
+  homeArrangeTrack(down,x,y);
+  if(page==Page::Home){
+    homeTouch(guarded.pressed,down,x,y);
+    if(page!=Page::Home){touchGuard.lock(millis());touchWasDown=false;screenDirty=true;return true;}
   }
   if(page!=Page::Map){mapGesture.active=false;waypointDragging=false;waypointMoving=false;}
   if(waypointDragging){
     if(down){waypointMovePoint=MapInteraction::pointAtScreen(view,constrain((int)x,8,screenWidth()-8),constrain((int)y,48,screenHeight()-96),screenWidth(),screenHeight());screenDirty=true;}
     else waypointDragging=false;
-    touchWasDown=down;return;
+    touchWasDown=down;return guarded.pressed||guarded.released;
   }
   if(mapGesture.active&&down){
     mapGesture.x=x;mapGesture.y=y;
@@ -3662,7 +3780,7 @@ void pollTouch() {
     }else if(!waypointMoving&&millis()-mapGesture.started>=(gloveControls?800UL:650UL)){
       const GeoPoint point=MapInteraction::pointAtScreen(view,mapGesture.startX,mapGesture.startY,screenWidth(),screenHeight());
       mapGesture.active=false;lastMapTap=0;openMapMark(point);screenDirty=true;
-      touchGuard.lock(millis());touchWasDown=false;return;
+      touchGuard.lock(millis());touchWasDown=false;return false;
     }
   }
   if(!down&&touchWasDown&&mapGesture.active){
@@ -3680,10 +3798,20 @@ void pollTouch() {
     mapGesture.active=false;
   }
   touchWasDown=down;
+  return guarded.pressed||guarded.released;
+}
+void pollTouch() {
+  TouchSampler<decltype(capacitiveTouch)>::Sample s;
+  while(touchSampler.take(s)){
+    // Only the newest position of a moving finger matters.
+    if(s.result==CapacitiveTouch::Result::Pressed&&touchGuard.down()&&touchSampler.nextIsPressed())continue;
+    // Draw the answer to a tap before looking at the next one.
+    if(handleTouchSample(s.result,s.x,s.y,s.at)&&screenDirty)break;
+  }
 }
 void pollPhysicalButtons() {
-#if CONFIG_LOCATE_BUTTON_PIN >= 0 || CONFIG_BACK_BUTTON_PIN >= 0
-  static uint32_t checked=0;static bool locateWas=false,backWas=false;
+#if CONFIG_LOCATE_BUTTON_PIN >= 0 || CONFIG_BACK_BUTTON_PIN >= 0 || CONFIG_HOME_BUTTON_PIN >= 0
+  static uint32_t checked=0;static bool locateWas=false,backWas=false,homeWas=false;
   if(millis()-checked<60)return;checked=millis();
 #if CONFIG_LOCATE_BUTTON_PIN >= 0
   const bool locateDown=digitalRead(CONFIG_LOCATE_BUTTON_PIN)==LOW;
@@ -3692,6 +3820,10 @@ void pollPhysicalButtons() {
 #if CONFIG_BACK_BUTTON_PIN >= 0
   const bool backDown=digitalRead(CONFIG_BACK_BUTTON_PIN)==LOW;
   if(backDown&&!backWas){page=Page::Map;sidebarOpen=false;screenDirty=true;}backWas=backDown;
+#endif
+#if CONFIG_HOME_BUTTON_PIN >= 0
+  const bool homeDown=digitalRead(CONFIG_HOME_BUTTON_PIN)==LOW;
+  if(homeDown&&!homeWas&&uiStarted){alertDialog.active=false;openHome();}homeWas=homeDown;
 #endif
 #endif
 }
@@ -3723,8 +3855,14 @@ void setup() {
   // Bluetooth stays disabled; Wi-Fi is started in setup() only when requested.
   esp_wifi_stop();
   if(esp_bt_controller_get_status()==ESP_BT_CONTROLLER_STATUS_ENABLED)esp_bt_controller_disable();
+  // While a computer is plugged in but not reading, each log line could block for up to
+  // 2 seconds. Keep more in the buffer and drop the rest instead of waiting.
+  Serial.setTxBufferSize(4096);
   Serial.begin(115200);
+  NetFetch::keepTlsOutOfInternalMemory();
+  Serial.setTxTimeoutMs(0);
   SerialDebug::begin();
+  SerialDebug::extra=serialExtra;
   Serial.println("[BOOT] Initializing display");
 #if CONFIG_BACKLIGHT_PIN >= 0
   pinMode(CONFIG_BACKLIGHT_PIN, OUTPUT);
@@ -3748,9 +3886,13 @@ void setup() {
   bootProgress("Initializing touch",20);
   if(!capacitiveTouch.begin(CONFIG_TOUCH_SDA_PIN,CONFIG_TOUCH_SCL_PIN))
     Serial.println("Touch unavailable: check board profile, reset and I2C");
-  bootProgress(gpsViaGateway?"Preparing XIAO GPS (Connect after PROTO setup)":"Starting GPS baud / protocol detection",28);
+  if(!touchSampler.begin(&screenRotation,CONFIG_TOUCH_SWAP_AXES,CONFIG_TOUCH_INVERT_X,CONFIG_TOUCH_INVERT_Y))
+    Serial.println("Touch task could not start");
+  // A slow map frame is cut short only when a finger is waiting for an answer.
+  MapStore::frameInterrupt=[](){return touchSampler.pressWaiting();};
+  bootProgress("Starting GPS baud / protocol detection",28);
   gpsConfigurator.attach(sendGpsCommand,switchGpsBaud,nullptr);
-  meshClient.attach(writeMeshFrame,nullptr);meshClient.setMessageHook(saveMeshMessage,nullptr);
+  meshLink.attach(meshui::wire);
   ubxReceiver.setPacketHook(gpsConfigPacket,nullptr);
   autoDetectGps();
   BackgroundService::setHook(serviceGpsBytes);
@@ -3784,6 +3926,7 @@ void setup() {
     navigation.readWeatherNote(weatherNote,sizeof(weatherNote));
     driveFences.load(SD);driveJournal.load(SD);
     loadMetadata();
+    MapDl::recover();
     bootProgress("Loading maps",83);
     maps.enableCache(CONFIG_MAP_CACHE_BYTES);
     if (maps.begin()){
@@ -3800,6 +3943,10 @@ void setup() {
 #if CONFIG_BACK_BUTTON_PIN >= 0
   pinMode(CONFIG_BACK_BUTTON_PIN,INPUT_PULLUP);
 #endif
+#if CONFIG_HOME_BUTTON_PIN >= 0
+  pinMode(CONFIG_HOME_BUTTON_PIN,INPUT_PULLUP);
+#endif
+  Busy::frame=busySpinnerFrame;
 #if CONFIG_CHARGE_DETECT_PIN >= 0
   pinMode(CONFIG_CHARGE_DETECT_PIN,INPUT);
 #endif
@@ -3834,43 +3981,99 @@ void updateClockFromGps(){
      NetCheck::setClockUtc(NetCheck::utcSeconds(utc.year,utc.month,utc.day,utc.hour,utc.minute,utc.second)))
     NetCheck::clockSource="GPS";
 }
+// Network lookups (clock, time zone) run on their own task: a slow server must not freeze the screen.
+volatile uint8_t netJobKind=0;double netJobLat=0,netJobLon=0;
+volatile bool netZoneReady=false;volatile int netZoneMinutes=0;
+void netJobTask(void*){
+  if(netJobKind==0)NetCheck::syncClock();
+  else{int m=0;if(WeatherSync::fetchUtcOffset(netJobLat,netJobLon,m)){netZoneMinutes=m;netZoneReady=true;}}
+  netJobBusy=false;vTaskDelete(nullptr);
+}
+bool startNetJob(uint8_t kind){
+  if(netJobBusy)return false;
+  netJobBusy=true;netJobKind=kind;
+  if(xTaskCreate(netJobTask,"netjob",12288,nullptr,1,nullptr)!=pdPASS){netJobBusy=false;return false;}
+  return true;
+}
+// Starts the "Auto connected to <network>" alert when Wi-Fi joined by itself and the user is not on a Wi-Fi page.
+void pollAutoJoinAlert(){
+  if(WifiLink::state.autoJoined){
+    WifiLink::state.autoJoined=false;
+    const bool onWifiPage=page==Page::Wifi||page==Page::WifiNetwork||page==Page::PhoneHotspot;
+    if(!onWifiPage){
+      snprintf(autoJoinSsid,sizeof(autoJoinSsid),"%s",WiFi.SSID().c_str());
+      autoJoinAlertAt=millis()|1;
+      screenDirty=true;
+    }
+  }
+  if(autoJoinAlertAt){
+    static uint32_t lastPhase=0xFFFFFFFF;
+    const uint32_t age=millis()-autoJoinAlertAt;
+    if(age>=autoAlertDuration()){autoJoinAlertAt=0;lastPhase=0xFFFFFFFF;screenDirty=true;}
+    else if(autoAlertStyle==1&&age/220!=lastPhase){lastPhase=age/220;screenDirty=true;}
+  }
+}
 void loop() {
+  Perf::pollFinger();
   SerialDebug::poll(preferences);
   deviceTelemetry.poll();
-  updateGps();
+  {const Perf::Scope t("gps");updateGps();}
   updateClockFromGps();
   // Joining Wi-Fi sets the clock from NTP and the update server, so time is known without GPS.
   static bool wasJoined=false;
   const bool joinedNow=WifiLink::connected();
-  if(joinedNow&&!wasJoined)NetCheck::syncClock();
+  static bool syncPending=false;
+  if(joinedNow&&!wasJoined)syncPending=true;
+  if(!joinedNow)syncPending=false;
+  if(syncPending&&startNetJob(0))syncPending=false;
   wasJoined=joinedNow;
   // While joined but without a clock, retry every 10 seconds (NTP first, then the HTTPS sync).
   static uint32_t nextClockRetry=0;
-  if(joinedNow&&!NetCheck::clockValid&&millis()>=nextClockRetry){nextClockRetry=millis()+10000UL;NetCheck::syncClock();}
+  if(joinedNow&&!NetCheck::clockValid&&millis()>=nextClockRetry){if(startNetJob(0))nextClockRetry=millis()+10000UL;}
   // Auto time zone: once per join, look up the UTC offset for the position (needs the clock for TLS).
   static uint32_t nextZone=0;
-  if(!joinedNow)autoZoneDone=false;
-  if(autoZone&&joinedNow&&!autoZoneDone&&NetCheck::clockValid&&millis()>=nextZone){
-    nextZone=millis()+30000UL;
-    const GeoPoint zp=displayedPosition();int minutes=0;
-    if(WeatherSync::fetchUtcOffset(zp.latE6/1000000.0,zp.lonE6/1000000.0,minutes)){autoZoneDone=true;if(minutes!=utcOffsetMinutes){utcOffsetMinutes=(int16_t)minutes;saveSettings();screenDirty=true;}}
+  // The zone lookup is a TLS request that briefly uses most internal RAM (SD reads fail meanwhile),
+  // so it runs once per boot, or again after moving about 50 km, and never while the map is open.
+  static double zoneLat=999,zoneLon=999;
+  {const GeoPoint zq=displayedPosition();const double dLat=zq.latE6/1e6-zoneLat,dLon=(zq.lonE6/1e6-zoneLon)*0.8;
+   if(autoZoneDone&&dLat*dLat+dLon*dLon>0.2)autoZoneDone=false;}
+  if(netZoneReady){
+    netZoneReady=false;autoZoneDone=true;
+    if(netZoneMinutes!=utcOffsetMinutes){utcOffsetMinutes=(int16_t)netZoneMinutes;saveSettings();screenDirty=true;}
   }
+  if(autoZone&&joinedNow&&!autoZoneDone&&NetCheck::clockValid&&millis()>=nextZone&&!netJobBusy&&page!=Page::Map){
+    const GeoPoint zp=displayedPosition();
+    netJobLat=zp.latE6/1000000.0;netJobLon=zp.lonE6/1000000.0;
+    if(startNetJob(1)){nextZone=millis()+30000UL;zoneLat=netJobLat;zoneLon=netJobLon;}
+  }
+  // If the map had no tile (for example an SD read failed while RAM was tight), try again.
+  static uint32_t nextMapRetry=0;
+  if(sdReady&&!maps.hasCurrent()&&millis()>=nextMapRetry){nextMapRetry=millis()+3000UL;{const Perf::Scope t("mapretry");if(maps.selectFor(view.center))screenDirty=true;}}
+  {const Perf::Scope t("autojoin");pollAutoJoinAlert();}
+  // Autostart: once the device has finished starting, open the chosen app (never again until reboot).
+  static bool autostartDone=false;
+  if(!autostartDone&&uiStarted&&millis()>3000){
+    autostartDone=true;
+    if(autostartOn&&page==Page::Home){static const uint8_t ids[4]={0,1,6,5};launchApp(ids[min((uint8_t)3,autostartApp)]);screenDirty=true;}
+  }
+  static bool spinning=false;
+  if(heavyNow()){busySpinnerFrame();spinning=true;}else if(spinning){spinning=false;screenDirty=true;}
   if(!NetCheck::clockValid&&time(nullptr)>=NetCheck::kMinValidTime){NetCheck::clockValid=true;NetCheck::clockSource="NTP";}
   // Checks the tile cache bookkeeping between frames, when no reader holds a lease.
   static uint32_t nextCacheCheck=0;
-  if(millis()>=nextCacheCheck){nextCacheCheck=millis()+10000;maps.verifyCache();}
+  if(millis()>=nextCacheCheck){nextCacheCheck=millis()+10000;{const Perf::Scope t("cachecheck");maps.verifyCache();}}
   pollTopBar();
-  if(WifiLink::poll(preferences))screenDirty=true;
+  {const Perf::Scope t("wifi");if(WifiLink::poll(preferences))screenDirty=true;}
   if(WifiLink::state.failure!=WifiLink::Failure::None)showWifiFailure();
   if(page==Page::Wifi&&WifiLink::state.scanning){
     const uint32_t phase=millis()/400;
     if(phase!=wifiScanPhase){wifiScanPhase=phase;screenDirty=true;}
   }
-  if(waypointDeleteUntil&&(int32_t)(waypointDeleteUntil-millis())<=0){waypointDeleteUntil=0;if(page==Page::WaypointActions)screenDirty=true;}
   if(!voice.busy())cameraAudio=driveAdvisoryAudio=false;
   pollGpsConfiguration();
-  pollNavigation(); // Route prompts get the shared speaker before camera advisories.
-  drivePoll(millis());
+  {const Perf::Scope t("nav");pollNavigation();} // Route prompts get the shared speaker before camera advisories.
+  {const Perf::Scope t("drive");drivePoll(millis());}
+  {const Perf::Scope t("trailrec");trails::recordPoll();}
   const uint32_t now=millis();
   static uint32_t lastDrivingDraw=0,lastCameraEvaluation=0;
   if(page==Page::Driving&&now-lastDrivingDraw>=(lowPowerMode?1000UL:500UL)){
@@ -3879,7 +4082,7 @@ void loop() {
   if(cameraWarnings&&sdReady&&gpsHasFix&&!gpsPositionRejected){
     const auto &fix=gpsNavigation.position();
     const double lat=fix.latE6/1e6,lon=fix.lonE6/1e6;
-    const bool complete=cameraAlerts.poll(SD,lat,lon,now);
+    bool complete;{const Perf::Scope t("cameras");complete=cameraAlerts.poll(SD,lat,lon,now);}
     if(complete||now-lastCameraEvaluation>=250){
       lastCameraEvaluation=now;cameraAlerts.evaluate(lat,lon,freshGpsCourseDegrees(),freshGpsSpeedKmph(),directionAware,driveProfiles.alertMeters());
       driveEvaluateCameras();
@@ -3901,25 +4104,26 @@ void loop() {
     }
   }else {cameraAlerts.pause();if(cameraAudio)voice.stop();}
   driveSpeak(now);
-  updateBattery();
-  pollTouch();
+  {const Perf::Scope t("workout");wo::poll(now);}
+  {const Perf::Scope t("bike");bike::poll(now);}
+  {const Perf::Scope t("battery");updateBattery();}
+  {const Perf::Scope t("touch");pollTouch();}
+  pollHomeAnim();
   pollSearch();
+  kb::poll();
   pollPhysicalButtons();
   pollCompassCalibration();
-  if (screenDirty&&!(touchGuard.engaged()&&(page==Page::RadioInbox||page==Page::RadioNodes))) redraw();
+  {const Perf::Scope t("redraw");if (screenDirty) redraw();}
   if(updateCheckRequested){updateCheckRequested=false;NetCheck::check();screenDirty=true;}
-  if(weatherRequested){
-    weatherRequested=false;
-    // Location is rounded to about 1 km by WeatherSync; it is the map centre or GPS fix.
-    const GeoPoint p=displayedPosition();
-    const NetFetch::Outcome outcome=WeatherSync::downloadForecast(p.latE6/1000000.0,p.lonE6/1000000.0,sdReady);
-    char text[96];
-    snprintf(text,sizeof(text),"Weather %s: %s (code %d, %.0f KiB)",outcome.result==NetFetch::Result::Ok?WeatherSync::lastSource:"",NetFetch::resultText(outcome.result),outcome.code,outcome.bytes/1024.0);
-    showNotice(text);
-  }
+  {const Perf::Scope t("weather");wx::poll();}
+  online::poll();
+  online::pollSearch();
+  {const Perf::Scope t("mapdl");mapdlui::poll();}
+  {const Perf::Scope t("chat");chatui::poll();}
+  chatui::micPoll();
   static uint32_t lastPrefetch=0;
   if(sdReady&&page==Page::Map&&!sidebarOpen&&!roadRouter.busy()&&!screenDirty&&!touchGuard.engaged()&&view.metersPerPixel<18&&millis()-lastPrefetch>=500){
-    lastPrefetch=millis();maps.prefetchNearby();
+    lastPrefetch=millis();{const Perf::Scope t("prefetch");maps.prefetchNearby();}
   }
   delay(lowPowerMode ? 15 : 5);
 }

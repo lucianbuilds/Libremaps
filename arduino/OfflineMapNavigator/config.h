@@ -38,6 +38,7 @@
 #define CONFIG_AUDIO_BCLK 18
 #define CONFIG_AUDIO_WS 21
 #define CONFIG_AUDIO_DOUT 15
+#define CONFIG_AUDIO_DIN 16 // ES8311 ADC data (microphone); confirmed with the serial micprobe command
 #else
 #define CONFIG_BACKLIGHT_PIN -1        // LED left disconnected: always on
 #define CONFIG_TOUCH_SDA_PIN 21        // via 3.3V/5V I2C level shifter
@@ -65,9 +66,6 @@
 
 // GPS: connect the receiver's TX (3.3 V logic) to this exposed GPIO input.
 #define CONFIG_GPS_BAUD 9600
-#ifndef CONFIG_GPS_SOURCE_GATEWAY
-#define CONFIG_GPS_SOURCE_GATEWAY 0 // direct GPS stays default; choose XIAO in GPS settings
-#endif
 #define CONFIG_GPS_RX_BUFFER_BYTES 4096  // tolerate SD/display work between reads
 // Confirmed design: this Arduino touchscreen is a UART client of a compact
 // SECOND MCU running Meshtastic (proposed: XIAO ESP32S3 + Wio-SX1262 kit).
@@ -77,11 +75,17 @@
 #define CONFIG_MESH_EXTERNAL_NODE_ENABLED 1
 #endif
 #if CONFIG_BOARD_PROFILE == 1
-#define CONFIG_MESH_RX_PIN 44 // ESP RX <- separate Meshtastic node TX, 3.3V only
-#define CONFIG_MESH_TX_PIN 43 // ESP TX -> radio RX; aligns with ROM UART0 TX
+// UART header (RXD0 = IO44, TXD0 = IO43). The XIAO gateway firmware finds which of its
+// D1/D2/D3 pads the TX wire lands on, so the XIAO end needs no fixed pin choice.
+#define CONFIG_MESH_RX_PIN 44 // ESP RX <- XIAO, 3.3V only
+#define CONFIG_MESH_TX_PIN 43 // ESP TX -> XIAO
+// One-wire half-duplex: only GPIO44 <-> XIAO D3 has a working connection on this unit
+// (2026-12-02). TX and RX share it (open drain). The GPIO43 wire is not used.
+#define CONFIG_MESH_ONEWIRE_PIN 44
 #else
 #define CONFIG_MESH_RX_PIN 32
 #define CONFIG_MESH_TX_PIN 33
+#define CONFIG_MESH_ONEWIRE_PIN 32
 #endif
 #define CONFIG_MESH_BAUD 115200 // must match the RADIO's Protobuf API baud
 #define CONFIG_MESH_RX_BUFFER_BYTES 8192
@@ -140,6 +144,8 @@
 // Optional physical buttons: GPIO to GND, active-low. -1 leaves them disabled.
 #define CONFIG_LOCATE_BUTTON_PIN -1
 #define CONFIG_BACK_BUTTON_PIN -1
+// Home button: the BOOT button (GPIO0) goes to the home screen. It is read only after boot.
+#define CONFIG_HOME_BUTTON_PIN 0
 // Optional level-mounted HMC5883L/QMC5883L. Configure pins and calibration.
 #define CONFIG_COMPASS_SDA_PIN -1
 #define CONFIG_COMPASS_SCL_PIN -1

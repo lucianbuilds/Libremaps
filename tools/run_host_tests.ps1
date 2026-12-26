@@ -28,6 +28,7 @@ if (-not $mapTestBuild.StartsWith($mapTemporaryRoot,[StringComparison]::OrdinalI
 New-Item -ItemType Directory -Path $mapTestBuild | Out-Null
 $mapJobs = @(
   @{Name='app_shell'; Sources=@()},
+  @{Name='bike_core'; Sources=@()},
   @{Name='waypoint_actions'; Sources=@('NavigationData.cpp','RouteIndex.cpp','BackcountryTools.cpp')},
   @{Name='search_spatial'; Sources=@('SearchIndex.cpp','BackcountryTools.cpp')},
   @{Name='drive_tools'; Sources=@('DriveTools.cpp');LibrarySources=@((Join-Path $mapTinyGpsSource 'TinyGPS++.cpp'))},
@@ -38,8 +39,6 @@ $mapJobs = @(
   @{Name='map_tile_cache'; Sources=@()},
   @{Name='offline_router'; Sources=@('OfflineRouter.cpp','VoicePlayer.cpp','BackcountryTools.cpp')},
   @{Name='routing_region'; Sources=@('OfflineRouter.cpp','BackcountryTools.cpp')},
-  @{Name='meshtastic'; Sources=@('MeshtasticClient.cpp','MeshStore.cpp')},
-  @{Name='gateway_gps'; Sources=@('MeshtasticClient.cpp','GpsNavigation.cpp','GpsFixFilter.cpp','BackcountryTools.cpp','UbxReceiver.cpp');LibrarySources=@((Join-Path $mapTinyGpsSource 'TinyGPS++.cpp'))},
   @{Name='gps_configurator'; Sources=@('GpsConfigurator.cpp','UbxReceiver.cpp')},
   @{Name='ui_behavior'; Sources=@('BackcountryTools.cpp')},
   @{Name='capacitive_touch'; Sources=@('CapacitiveTouch.cpp')},

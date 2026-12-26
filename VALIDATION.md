@@ -13,8 +13,8 @@ Final build from the published Libremaps project:
 - Static RAM: 156,496 / 327,680 bytes (47%); 171,184 bytes remain before runtime allocations.
 - Search metadata uses PSRAM when available; the supplied 1,021 shards use about
   28 KiB for the sorted directory. Map and camera records remain streamed.
-- Wi-Fi / Bluetooth are explicitly stopped without initializing an IP stack.
-  The Meshtastic connect/poll paths are gated off while wireless is disabled.
+- Bluetooth is stopped at startup. Wi-Fi is off at boot and starts only on user
+  request. The Meshtastic connect/poll paths stay gated off while wireless is disabled.
 
 ## Tests completed
 

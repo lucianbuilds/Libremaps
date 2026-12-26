@@ -56,6 +56,23 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+The Bike app's fonts in `arduino/OfflineMapNavigator/BikeFonts.h` are rendered by
+`tools/make_bike_fonts.py` from Roboto (Copyright 2011 The Roboto Project Authors,
+SIL Open Font License 1.1, text in `tools/licenses/OFL-1.1-Roboto.txt`) and Google's
+Material Icons (Apache License 2.0, text in `tools/licenses/Apache-2.0.txt`).
+
 LovyanGFX is a separately installed graphics dependency, under its upstream
 FreeBSD license: https://github.com/lovyan03/LovyanGFX/blob/master/license.txt.
 Other installed Arduino libraries retain their respective upstream licenses.
+
+## Online services
+
+The device contacts these public services only when you use the matching feature over Wi-Fi.
+It sends no device identifier or account.
+
+- Open-Meteo (forecasts, city search): https://open-meteo.com, CC BY 4.0 data.
+- MET Norway Locationforecast (forecast fallback): https://api.met.no, CC BY 4.0.
+- Overpass API and OpenStreetMap Nominatim (camera download, Search Online): data (c)
+  OpenStreetMap contributors, ODbL, https://www.openstreetmap.org/copyright.
+- Pollinations text API (default Assistant service): https://pollinations.ai. Messages are
+  processed by that service and its model providers under their own terms.

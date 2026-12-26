@@ -19,5 +19,6 @@ class ScanlineFill {
   uint8_t crossings_[kBufferBytes]{};
   uint16_t stride_ = 0;
   int16_t left_ = 0, top_ = 0, right_ = 0, bottom_ = 0;
+  int16_t usedTop_ = 0, usedBottom_ = 0;  // rows holding crossings; all others are zero
   bool active_ = false;
 };

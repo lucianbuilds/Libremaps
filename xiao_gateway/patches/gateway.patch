@@ -1,4 +1,25 @@
+diff --git a/bin/readprops.py b/bin/readprops.py
+index 4b92d63..ef60fa6 100644
+--- a/bin/readprops.py
++++ b/bin/readprops.py
+@@ -16,6 +16,15 @@ def readProps(prefsLoc):
+         deb="unset",
+     )
+ 
++    # Source ZIP builds must not borrow the enclosing touchscreen repo's SHA.
++    gateway_commit = os.getenv("OFFLINEMAPS_XIAO_GATEWAY_COMMIT", "")
++    if len(gateway_commit) == 40 and all(c in "0123456789abcdef" for c in gateway_commit):
++        suffix = gateway_commit[:7] + "-g1"
++        verObj["long"] = "{}.{}".format(verObj["short"], suffix)
++        if len(verObj["long"]) > 17:
++            raise ValueError("Gateway version exceeds DeviceMetadata's 17-character limit")
++        verObj["deb"] = "{}.{}~{}{}".format(verObj["short"], run_number, build_location, suffix)
++        return verObj
+     # Try to find current build SHA if if the workspace is clean.  This could fail if git is not installed
+     try:
+         # Pin abbreviation length to keep local builds and CI matching (avoid auto-shortening)
 diff --git a/src/gps/GPS.cpp b/src/gps/GPS.cpp
+index 69b5b71..0098b93 100644
 --- a/src/gps/GPS.cpp
 +++ b/src/gps/GPS.cpp
 @@ -5,6 +5,9 @@
@@ -22,6 +43,7 @@ diff --git a/src/gps/GPS.cpp b/src/gps/GPS.cpp
              positionModule->handleNewPosition();
          }
 diff --git a/src/modules/SerialModule.cpp b/src/modules/SerialModule.cpp
+index 7a96934..d7a423a 100644
 --- a/src/modules/SerialModule.cpp
 +++ b/src/modules/SerialModule.cpp
 @@ -1,4 +1,7 @@
@@ -42,7 +64,42 @@ diff --git a/src/modules/SerialModule.cpp b/src/modules/SerialModule.cpp
  SerialModuleRadio *serialModuleRadio;
  
  #ifndef SERIAL_PRINT_PORT
-@@ -236,7 +242,11 @@ int32_t SerialModule::runOnce()
+@@ -77,7 +83,11 @@ SerialModuleRadio *serialModuleRadio;
+ #error "Unsupported SERIAL_PRINT_PORT value. Allowed values are 0, 1, or 2."
+ #endif
+ 
++#ifdef OFFLINEMAPS_XIAO_GATEWAY
++SerialModule::SerialModule() : StreamAPI(&offlineMapsOneWire), concurrency::OSThread("Serial")
++#else
+ SerialModule::SerialModule() : StreamAPI(&SERIAL_PRINT_OBJECT), concurrency::OSThread("Serial")
++#endif
+ {
+     api_type = TYPE_SERIAL;
+ }
+@@ -152,6 +162,12 @@ int32_t SerialModule::runOnce()
+     // moduleConfig.serial.timeout = 1000;
+     // moduleConfig.serial.echo = 1;
+ 
++#ifdef OFFLINEMAPS_XIAO_GATEWAY
++    // Forces PROTO mode on the one-wire pad before the UART opens.
++    if (firstTime)
++        offlineMapsPrepareSerial();
++#endif
++
+     if (!moduleConfig.serial.enabled)
+         return disable();
+ 
+@@ -227,6 +243,9 @@ int32_t SerialModule::runOnce()
+             Serial.setTimeout(moduleConfig.serial.timeout > 0 ? moduleConfig.serial.timeout : TIMEOUT);
+ #endif
+             serialModuleRadio = new SerialModuleRadio();
++#ifdef OFFLINEMAPS_XIAO_GATEWAY
++            offlineMapsOneWireSetup();
++#endif
+ 
+             firstTime = 0;
+ 
+@@ -236,7 +255,11 @@ int32_t SerialModule::runOnce()
              }
          } else {
              if (moduleConfig.serial.mode == meshtastic_ModuleConfig_SerialConfig_Serial_Mode_PROTO) {
@@ -56,6 +113,7 @@ diff --git a/src/modules/SerialModule.cpp b/src/modules/SerialModule.cpp
                  // in NMEA mode send out GGA every 2 seconds, Don't read from Port
                  if (!Throttle::isWithinTimespanMs(lastNmeaTime, 2000)) {
 diff --git a/src/modules/SerialModule.h b/src/modules/SerialModule.h
+index dbe4f75..0e52b53 100644
 --- a/src/modules/SerialModule.h
 +++ b/src/modules/SerialModule.h
 @@ -29,6 +29,9 @@ class SerialModule : public StreamAPI, private concurrency::OSThread
@@ -69,34 +127,17 @@ diff --git a/src/modules/SerialModule.h b/src/modules/SerialModule.h
      void sendTelemetry(meshtastic_Telemetry m);
      void processWXSerial();
 diff --git a/variants/esp32s3/seeed_xiao_s3/variant.h b/variants/esp32s3/seeed_xiao_s3/variant.h
+index cbdbf8e..ccb243b 100644
 --- a/variants/esp32s3/seeed_xiao_s3/variant.h
 +++ b/variants/esp32s3/seeed_xiao_s3/variant.h
-@@ -53,7 +53,9 @@
+@@ -53,8 +53,10 @@ L76K GPS Module Information : https://www.seeedstudio.com/L76K-GNSS-Module-for-S
  #define GPS_THREAD_INTERVAL 50
  #define PIN_SERIAL1_RX PIN_GPS_TX
  #define PIN_SERIAL1_TX PIN_GPS_RX
 +#ifndef OFFLINEMAPS_XIAO_GATEWAY
  #define PIN_GPS_STANDBY 1
-+#endif
  #endif
++#endif
  
  // XIAO S3 Expansion board  has 1.3 inch OLED Screen
-diff --git a/bin/readprops.py b/bin/readprops.py
---- a/bin/readprops.py
-+++ b/bin/readprops.py
-@@ -21,6 +21,15 @@
-         deb="unset",
-     )
- 
-+    # Source ZIP builds must not borrow the enclosing touchscreen repo's SHA.
-+    gateway_commit = os.getenv("OFFLINEMAPS_XIAO_GATEWAY_COMMIT", "")
-+    if len(gateway_commit) == 40 and all(c in "0123456789abcdef" for c in gateway_commit):
-+        suffix = gateway_commit[:7] + "-g1"
-+        verObj["long"] = "{}.{}".format(verObj["short"], suffix)
-+        if len(verObj["long"]) > 17:
-+            raise ValueError("Gateway version exceeds DeviceMetadata's 17-character limit")
-+        verObj["deb"] = "{}.{}~{}{}".format(verObj["short"], run_number, build_location, suffix)
-+        return verObj
-     # Try to find current build SHA if if the workspace is clean.  This could fail if git is not installed
-     try:
-         # Pin abbreviation length to keep local builds and CI matching (avoid auto-shortening)
+ #define USCREEN_SSD1306

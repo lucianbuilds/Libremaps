@@ -48,6 +48,20 @@ not automatically the same coverage/date as drawing maps.
   physical controls. Check touch health status and both orientation corner maps.
 - Measure redraw time in downtown Oakland and in a sparse area at near/far zoom.
 
+## Wi-Fi
+
+- Fresh boot: Wi-Fi is off and no Wi-Fi icon shows in the top bar.
+- Settings → Wi-Fi → turn on: the list fills with networks within about five
+  seconds. Scan again repeats the scan. The page marks networks as Connected,
+  Saved, Locked or Open.
+- Join an open network and a secured one with a password typed on the keyboard.
+  A wrong password must time out with the network unjoined, not show Connected.
+- While connected, the top bar shows a Wi-Fi icon with 1–3 bars that changes as
+  the signal moves. Turn Wi-Fi off: the icon disappears and the radio stops.
+- Set On at boot, restart, and verify Wi-Fi comes back on; clear it and verify
+  Wi-Fi stays off after restart.
+- Check the Wi-Fi icon in glove mode and landscape and portrait.
+
 ## GPS and route guidance
 
 - Start the mapper with GPS powered off. After a minute, power a receiver
@@ -188,6 +202,69 @@ Power off before moving GPS wires. Fit the correct antenna before transmitting.
   Measure runtime on battery, with normal/low-power and day/night settings.
 - Check SOS coordinates/fix age/battery and the saved-home arrow. With no valid
   heading, verify it is explicitly north-up, not device-relative.
+- Weather app (Other > Weather), with Wi-Fi joined: "My location" card appears and
+  downloads; Add city searches by name and saves up to six; cards show sky tint,
+  icon, temperature and H/L; tap opens the forecast page. On it: drag up/down to
+  scroll, drag sideways inside the hourly strip, check the 14-day bars and all ten
+  tiles (feels like, humidity, wind, precipitation, pressure, visibility, UV, cloud
+  cover, dew point, sun). Imperial/metric and 12/24-hour settings change the units.
+  Refresh, Remove city and Daylight / note work; Home bar still returns Home.
+- Camera data download (Settings > Apps > Maps > Camera data download), Wi-Fi joined:
+  pick an area, Download; the page shows progress and ends with found / new / stored
+  counts. Driving > camera data check still reports good. Offline, the button says to join
+  Wi-Fi. Existing cameras remain.
+- Maps > Search: "Search Online" is visible only with Wi-Fi joined and an entered name;
+  results open as a list, tapping one previews it on the map. A failed search says so.
+- Other > Assistant: send a message and get a reply; New clears; drag scrolls older
+  messages; the free-service rate limit shows a wait time instead of failing silently.
+  Setup switches to a custom server. Mic records (Stop ends it), shows a level, and either
+  sends the transcript (custom server) or saves /voice/note-*.wav.
+- Other > Calculator: Basic (2+3*4 = 14, Ans continues, DEL, C), Sci (sin(30) = 0.5 in Deg, 5! = 120,
+  Deg/Rad switch, errors such as 1/0 are named), Graph (y1 = sin(x), y2 = x^2/10: Plot, drag pans,
+  -/+ zoom, Fit, tap traces; asymptotes such as 1/x do not draw a vertical line). Both orientations.
+- Assistant > Math: keys insert into the expression with a live result; Abc opens the regular keyboard
+  with the text; Ask AI sends it (needs Wi-Fi); Note adds "= result (calculated on the device)".
+- Trails (main launcher, 15th app): opens with search, favorites and nearby first; the list drags without
+  Folders: "+" by Search makes one; tap opens/closes it; "..." renames, favorites (jumps to top), deletes (trails stay). Trail page > Folder cycles None / folders / Roads. Roads folder sits last and holds street-named map trails. Settings > Apps > Trails > Hide roads hides it and its trails; reopen Trails to see the change.
+  opening a row; the workout button opens Workout with only Hike, Bike, Ski, Row and the trail's name as
+  the title; the green go button opens the light map with the trail in green and your dot; dragging pans and
+  stops following; the arrow button toggles following; +/- zoom. Tap a row: rename, favorite, activity
+  (icon changes), delete (needs a second tap). A map trail shows "map" and Save to my trails works.
+  Maps menu > New trail records; the red bar on the map stops it; the trail appears in Trails. Start a hike
+  workout near a saved trail: the "Trail nearby" dialog appears and Follow it draws the trail in the live trail view.
+- Workout (main launcher, 7th app; needs the SD card to save): opens straight to the list; icons show on
+  every row and the route icon appears on GPS workouts. Cancel > menu (Settings, Repeat last, 5 previous
+  workouts, More loads 5 more, no SD delay when scrolling). Choose for me: Shuffle, 5/15/30/45/60 min,
+  pace for run/walk/hike. Weight lift asks the muscle group (Skip works). Stretching/yoga/HIIT/etc show
+  only Time + No Goal. Row: pace screen shows /500m with 2 km and 5 km estimates; GPS off estimates distance.
+  Live: Pause/Resume, End, Lap (Add Set + rest for Weight lift). Run/Bike/Hike/Ski/Row: swipe left for the
+  Trail view (Row: Water view). Check the slide is smooth and follows the finger, release halfway snaps either
+  way, map orientation follows your direction of travel, the street/water name at top left is right, the
+  breadcrumb trail is behind you, and the control buttons never move. End > Summary > Save / Resume / Discard;
+  saved workouts show in the menu and survive reboot. Power-cycle mid-workout: reopening resumes. mi/km follows
+  Settings. Both orientations; confirm touch targets and the bottom home bar do not clash.
+
+- Home: tap the bottom bar and press BOOT from Maps, Calculator, Weather, a keyboard and a list: each goes home.
+- Top bar: no GPS wired = no satellite icon; wired without fix = red icon; fix = green icon plus bars; no
+  "GPS locked" text. Start a download or chat message: a spinner turns beside the clock until it ends.
+- Settings > General > Scrolling lists: on = drag lists (Wi-Fi, Settings, Options, Maps sidebar) and tap a row
+  to open it; off = Prev/Next buttons. A drag must never open a row.
+- Settings > Autostart: on + Driving, power-cycle: Driving opens by itself. Maps opens at the last position.
+- Settings > Help: eight topics; tapping a question opens its answer; drag scrolls; Back returns.
+- Driving: tabs along the bottom switch screens; Home, Map, Sound and Tools sit on top; Trip has Reset trip
+  (tap twice, only when stopped); Speed shows the limit sign, heading, profile and satellites.
 
 Report failed checks, redraw times and measured battery runtime; those results
 determine the remaining device-specific changes.
+
+## Bike app (main flows passed by hand on 2026-12-25)
+
+- [ ] Workout > Bike opens the Bike app, in portrait and landscape.
+- [ ] Find nearby trails and Search trails: the screen answers touches while they work.
+- [ ] Start a trail: the map fills in, and panning, zooming and turning stay smooth. Note any pause.
+- [ ] Ride (or walk) a short way: speed, distance, arrow and direction are right. No distance is added standing still.
+- [ ] Stats tab: closes by itself after 25 seconds the first time, stays open the second time.
+- [ ] X, then End workout: the ride is in Recent workouts with its route.
+- [ ] Restart the board during a ride: opening Bike continues it.
+- [ ] Settings: brightness slider, low power mode and map orientation survive a restart.
+- [ ] Without an SD card, and with no elevation file for the area: clear messages, no freezing.

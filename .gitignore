@@ -7,3 +7,11 @@ data/search/places.csv
 xiao_gateway/.build/
 # Nested git metadata kept locally; never part of this repository.
 versions/flockmapper-original-git/
+
+# Local tooling and download leftovers
+.claude/
+*.part
+*.elf
+
+# Merged SDK headers made by tools/build_libremaps.ps1
+.build-cache/

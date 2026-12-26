@@ -20,6 +20,8 @@ class CameraAlerts {
   uint32_t generation=0;
   static constexpr double AlertMeters=250,ClearMeters=400,MapMeters=1000;
   static double distance(double lat,double lon,const Camera &c){return TinyGPSPlus::distanceBetween(lat,lon,c.lat,c.lon);}
+  // Call after camera files on the card have changed.
+  void refresh(){pause();started_=false;rootsAt_=0;for(auto &m:missing_)m.at=0;}
   void pause(){file_=File();scanning_=false;count=0;available=false;nearest=pending=warning=-1;}
   void evaluate(double lat,double lon,float course=NAN,float speed=NAN,bool directional=false,float radius=250){
     const Camera center{lat_,lon_,{},false};
@@ -43,8 +45,10 @@ class CameraAlerts {
   bool poll(fs::FS &card,double lat,double lon,uint32_t now){
     if(!scanning_){
       if(started_&&uint32_t(now-lastStart_)<3000)return false;
-      started_=true;lastStart_=now;lat_=lat;lon_=lon;nextCount_=0;bad_=false;full_=false;
-      roots_[0]=card.exists("/cameras/v1");roots_[1]=card.exists("/speed-cameras/v1");present_=roots_[0]||roots_[1];
+      // Looking for something that is not on the card takes about 60 ms, and a scan starts
+      // every 3 seconds. Look for the folders once a minute, and see tileMissing() below.
+      if(!rootsAt_||uint32_t(now-rootsAt_)>=kRecheckMs){roots_[0]=card.exists("/cameras/v1");roots_[1]=card.exists("/speed-cameras/v1");present_=roots_[0]||roots_[1];rootsAt_=now?now:1;return false;}
+      started_=true;lastStart_=now;lat_=lat;lon_=lon;nextCount_=0;bad_=false;full_=false;lookedFor_=false;
       latTile_=(int)floor(lat*10);lonTile_=(int)floor(lon*10);
       const double scale=cos(fmin(90.0,fabs(lat)+0.2)*0.017453292519943295);
       const double latPad=MapMeters/110000,lonPad=scale<0.00001?180:fmin(180.0,MapMeters/(110000*scale));
@@ -57,8 +61,10 @@ class CameraAlerts {
     }
     if(!file_){
       if(type_==2){
-        // A removed card must not turn into an apparently successful empty scan.
-        bad_=bad_||(roots_[0]&&!card.exists("/cameras/v1"))||(roots_[1]&&!card.exists("/speed-cameras/v1"));
+        // A removed card must not turn into an apparently successful empty scan. A tile that
+        // was not found counts as absent only while its folder can still be opened.
+        if(lookedFor_)bad_=bad_||(roots_[0]&&!card.exists("/cameras/v1"))||(roots_[1]&&!card.exists("/speed-cameras/v1"));
+        if(bad_)for(auto &m:missing_)m.at=0;
         const bool ready=present_&&!bad_;
         bool changed=failed!=bad_||overflow!=full_||available!=ready||count!=(ready?nextCount_:0);
         if(!changed&&ready)for(unsigned i=0;i<count;++i)if(!same(visible[i],next_[i])||strcmp(visible[i].name,next_[i].name)){changed=true;break;}
@@ -67,13 +73,16 @@ class CameraAlerts {
         count=available?nextCount_:0;memcpy(visible,next_,count*sizeof(Camera));return true;
       }
       const int tileLat=latTile_+row_,tileLon=((lonTile_+column_+5400)%3600)-1800;
-      if(tileLat>=-900&&tileLat<=899){
+      if(tileLat>=-900&&tileLat<=899&&!tileMissing(tileLat,tileLon,now)){
         char path[80];snprintf(path,sizeof(path),"/%s/v1/%d/%d.bin",type_?"speed-cameras":"cameras",tileLat,tileLon);
         if(card.exists(path)){
           file_=card.open(path,FILE_READ);char magic[8];
           if(!file_||file_.size()<8||(file_.size()-8)%48||file_.read((uint8_t*)magic,8)!=8||memcmp(magic,"FLCAM001",8)){
             readFailure();return false;
           }
+        }else{
+          lookedFor_=true;rememberMissing(tileLat,tileLon,now);
+          advance();return false;  // one slow lookup per call
         }
       }
       if(!file_){advance();return false;}
@@ -111,6 +120,15 @@ class CameraAlerts {
   }
   bool canRemember()const{for(const auto &e:encounters_)if(!e.used)return true;return false;}
  private:
+  static constexpr uint32_t kRecheckMs=60000;
+  struct Missing{int lat=0,lon=0,type=0;uint32_t at=0;};  // tiles that are not on the card
+  Missing missing_[16]{};unsigned nextMissing_=0;
+  uint32_t rootsAt_=0;bool lookedFor_=false;
+  bool tileMissing(int lat,int lon,uint32_t now)const{
+    for(const auto &m:missing_)if(m.at&&m.lat==lat&&m.lon==lon&&m.type==type_&&uint32_t(now-m.at)<kRecheckMs*5)return true;
+    return false;
+  }
+  void rememberMissing(int lat,int lon,uint32_t now){missing_[nextMissing_++%16]={lat,lon,type_,now?now:1};}
   struct Encounter{bool used=false;Camera camera;float clear=400;};
   Encounter encounters_[64]{};
   Camera next_[64]{};unsigned nextCount_=0;

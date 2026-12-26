@@ -95,7 +95,7 @@ void drawDriveRadar(CameraAlerts &cameras,const GeoPoint&point,float course,bool
     const float d=Drive::distance(point,p);if(d>CameraAlerts::MapMeters)continue;
     const float heading=(Drive::bearing(point,p)-(isfinite(course)?course:0))*0.01745329252f;
     const int x=cx+lroundf(sinf(heading)*radius*d/CameraAlerts::MapMeters),y=cy-lroundf(cosf(heading)*radius*d/CameraAlerts::MapMeters);
-    tft.fillCircle(x,y,5,c.speed?C_MAJOR_ROAD:C_ALERT);tft.setTextColor(C_TEXT,C_BG);tft.drawString(c.speed?"S":"F",x+5,y-4,1);
+    tft.fillCircle(x,y,5,c.speed?C_ACCENT:C_ALERT);tft.setTextColor(C_TEXT,C_BG);tft.drawString(c.speed?"S":"F",x+5,y-4,1);
   }
   if(demo){tft.fillCircle(cx+radius/3,cy-radius/3,5,C_ALERT);tft.setTextColor(C_TEXT,C_BG);tft.drawString("Demo camera",cx+radius/3+6,cy-radius/3,1);}
 }
@@ -116,13 +116,13 @@ void driveWidget(unsigned widget,int x,int y,int w,int h){
 void renderDriveExtension(unsigned screen,const DrivingDashboard::Layout&layout){
   const int w=layout.width,top=layout.top(),body=layout.contentHeight();
   if(screen==3){
-    tft.setTextColor(C_MUTED,C_BG);tft.drawString("1 km",12,top,1);
+    tft.setTextColor(C_MUTED,C_BG);{char d[16];formatDistance(1000,d,sizeof(d));tft.drawString(d,12,top,1);}
     const bool live=gpsHasFix&&!gpsPositionRejected;const float course=live&&freshGpsSpeedKmph()>=3?freshGpsCourseDegrees():NAN;
     const int radius=min((w-40)/2,(body-44)/2),cy=top+24+radius;
     drawDriveRadar(cameraAlerts,gpsNavigation.position(),course,live,w/2,cy,radius);
     char message[96];cameraStatus(message,sizeof(message));tft.setTextColor(C_TEXT,C_BG);drawFittedText(message,12,layout.footer()-22,w-24,1);
   }else if(screen==4){
-    tft.setTextColor(C_MUTED,C_BG);drawFittedText("Local route cameras / loaded 1 km area",12,top,w-24,1);
+    tft.setTextColor(C_MUTED,C_BG);drawFittedText("Cameras along your route",12,top,w-24,1);
     if(!navSession.active()||!navSession.road()||!roadFix.valid){tft.setTextColor(C_TEXT,C_BG);drawFittedText("Start offline road navigation",12,top+34,w-24,2);return;}
     const int rows=max(1,(body-24)/34);unsigned shown=0;
     for(unsigned i=0;i<driveTimeline.count&&shown<(unsigned)rows;++i){const auto &e=driveTimeline.entries[i];const float ahead=e.meters-roadFix.progress;if(ahead<0)continue;
@@ -130,7 +130,7 @@ void renderDriveExtension(unsigned screen,const DrivingDashboard::Layout&layout)
       if(isfinite(speed)&&speed>=5)snprintf(text,sizeof(text),"%s  %s  ~%.0fs",e.speed?"S":"F",d,ahead/(speed/3.6f));else snprintf(text,sizeof(text),"%s  %s",e.speed?"S":"F",d);
       const int y=top+24+shown++*34;tft.setTextColor(C_TEXT,C_BG);drawFittedText(text,12,y,w-24,2);tft.setTextColor(C_MUTED,C_BG);drawFittedText(e.name,12,y+18,w-24,1);
     }
-    if(!shown){tft.setTextColor(C_TEXT,C_BG);drawFittedText(driveTimeline.busy?"Checking route corridor...":"No camera found in local route data",12,top+40,w-24,2);}
+    if(!shown){tft.setTextColor(C_TEXT,C_BG);drawFittedText(driveTimeline.busy?"Checking route corridor...":"No camera found on this route",12,top+40,w-24,2);}
   }else{
     if(driveDashboard.layout==2)driveWidget(driveDashboard.widgets[0],8,top,w-16,body);
     else if(driveDashboard.layout==1){const int h=(body-8)/2,cw=(w-24)/2;driveWidget(driveDashboard.widgets[0],8,top,w-16,h);driveWidget(driveDashboard.widgets[1],8,top+h+8,cw,h);driveWidget(driveDashboard.widgets[2],16+cw,top+h+8,cw,h);}
@@ -155,9 +155,9 @@ void driveToolLine(unsigned index,char *text,size_t size){
     case 1:{static const char *modes[]={"Manual","Auto","City","Highway","Night"};
       if(index==0)snprintf(text,size,"Mode: %s",modes[(unsigned)driveProfiles.mode]);
       else if(index==1)snprintf(text,size,"Active: %s",driveProfiles.name());
-      else if(index==2)snprintf(text,size,"Camera radius: %.0f m",driveProfiles.alertMeters());
+      else if(index==2){char d[16];formatDistance(driveProfiles.alertMeters(),d,sizeof(d));snprintf(text,size,"Camera radius: %s",d);}
       else if(index==3)snprintf(text,size,"Night schedule: 18:00 - 06:00 local");
-      else snprintf(text,size,"Highway: 75+ km/h for 8 seconds");break;}
+      else snprintf(text,size,"Highway: %s for 8 seconds",imperialUnits?"47+ mph":"75+ km/h");break;}
     case 2:if(index==0)snprintf(text,size,"%s",driveJournal.recording?"Finish and save current drive":"Start recording a drive");
       else if(index==1)snprintf(text,size,"%s / %u recent drives",driveJournal.failed?"SD write/read error":driveJournal.recording?"Recording 1 Hz":"Journal ready",driveJournal.count);
       else{const auto &r=driveJournal.records[index-2];char d[24];formatDistance(r.meters,d,sizeof(d));snprintf(text,size,"%s / %s",r.label,d);}break;
@@ -171,17 +171,17 @@ void driveToolLine(unsigned index,char *text,size_t size){
       else if(index==6){if(driveHealth.files)snprintf(text,size,"NE %.3f, %.3f",driveHealth.northeast.latE6/1e6,driveHealth.northeast.lonE6/1e6);else snprintf(text,size,"Start verification to load coverage");}
       else snprintf(text,size,"%s",driveHealth.error[0]?driveHealth.error:"CRC checks file integrity, not coverage");break;
     case 5:if(index==0)snprintf(text,size,"Reminders: %s",driveFences.enabled?"On":"Off");
-      else if(index==1)snprintf(text,size,"New reminder radius: %.0f m",driveFences.newRadius);
+      else if(index==1){char d[16];formatDistance(driveFences.newRadius,d,sizeof(d));snprintf(text,size,"New reminder radius: %s",d);}
       else if(index==2)snprintf(text,size,"Add named reminder at fresh GPS fix");
-      else snprintf(text,size,"%s / %.0f m",driveFences.fences[index-3].label,driveFences.fences[index-3].radius);break;
+      else{char d[16];formatDistance(driveFences.fences[index-3].radius,d,sizeof(d));snprintf(text,size,"%s / %s",driveFences.fences[index-3].label,d);}break;
     case 6:if(index==0)snprintf(text,size,"Speed assistant: %s",speedAssistant?"On":"Off");
       else if(index==1){char v[32];driveSpeedText(driveCurrentLimit(),v,sizeof(v));snprintf(text,size,"Mapped limit: %s",v);}
       else if(index==2)snprintf(text,size,"%s",driveLimits.missing?"No /drive/speed-limits.bin":driveLimits.failed?"Limit pack read error":driveLimits.ambiguous?"Ambiguous roads: limit unknown":driveLimits.road[0]?driveLimits.road:"No matched road");
-      else if(index==3)snprintf(text,size,"Warn: limit +5 km/h for 3 seconds");
+      else if(index==3)snprintf(text,size,"Warn: %s over for 3 seconds",imperialUnits?"3 mph":"5 km/h");
       else snprintf(text,size,"Stored data may be old; follow signs");break;
     case 7:if(index==0)snprintf(text,size,"Approach filter: %s",directionAware?"On":"Off");
       else if(index==1)snprintf(text,size,"Driving sounds: %s",cameraSound?"On":"Off");
-      else if(index==2)snprintf(text,size,"Camera / radar coverage: local 1 km");
+      else if(index==2){char d[16];formatDistance(1000,d,sizeof(d));snprintf(text,size,"Camera and radar range: %s",d);}
       else snprintf(text,size,"Unknown heading uses proximity alerts");break;
     case 9:{const auto &r=driveJournal.records[driveSelected];
       if(index==0)snprintf(text,size,"Replay this drive");else if(index==1)driveDate(r.startUnix,text,size);
@@ -192,9 +192,9 @@ void driveToolLine(unsigned index,char *text,size_t size){
       else if(index==6)snprintf(text,size,"Stops: %lu / Camera entries: %lu",(unsigned long)r.stops,(unsigned long)r.cameras);
       else snprintf(text,size,"Recorded GPS samples: %lu",(unsigned long)r.samples);break;}
     case 10:{const auto &f=driveFences.fences[driveSelected];
-      if(index==0)snprintf(text,size,"Rename: %s",f.label);else if(index==1)snprintf(text,size,"Radius: %.0f m",f.radius);
+      if(index==0)snprintf(text,size,"Rename: %s",f.label);else if(index==1){char d[16];formatDistance(f.radius,d,sizeof(d));snprintf(text,size,"Radius: %s",d);}
       else if(index==2)snprintf(text,size,"%.5f, %.5f",f.point.latE6/1e6,f.point.lonE6/1e6);
-      else snprintf(text,size,"%s",driveDeleteUntil&&(int32_t)(driveDeleteUntil-millis())>0?"Tap again to delete reminder":"Delete this reminder");break;}
+      else snprintf(text,size,"%s","Delete this reminder");break;}
     default:text[0]=0;
   }
 }
@@ -218,7 +218,7 @@ void handleDriveToolsTouch(uint16_t x,uint16_t y){
   if(handlePager(x,y,driveToolOffset,9)||y<50||y>=50+listPageSize()*listRowHeight())return;
   const unsigned index=driveToolOffset+(y-50)/listRowHeight();if(index>=9)return;
   if(index==8){if(sdReady){driveFences.load(SD);driveJournal.load(SD);driveLimits.pause();driveHealth.cancel();showNotice("SD tool data reloaded");}return;}
-  driveToolDirectReturn=false;driveTool=index;driveToolOffset=driveSelected=0;driveDeleteUntil=0;page=Page::DriveTool;
+  driveToolDirectReturn=false;driveTool=index;driveToolOffset=driveSelected=0;page=Page::DriveTool;
 }
 void handleDriveToolTouch(uint16_t x,uint16_t y){
   if(y<48&&x<100){
@@ -248,6 +248,7 @@ void handleDriveToolTouch(uint16_t x,uint16_t y){
     case 9:if(index==0){driveTool=3;driveToolOffset=0;replayCameras.pause();driveReplay.begin(SD,driveJournal.records[driveSelected].id,millis());}break;
     case 10:if(index==0){driveEditingFence=driveSelected;beginEditor(EditTarget::DriveFence,Page::DriveTool,driveFences.fences[driveSelected].label);}
       else if(index==1){auto &f=driveFences.fences[driveSelected];const float before=f.radius;f.radius=f.radius==100?250:f.radius==250?500:f.radius==500?1000:100;if(!driveFences.save(SD)){f.radius=before;showNotice("Reminder save failed");}}
-      else if(index==3){if(driveDeleteUntil&&(int32_t)(driveDeleteUntil-millis())>0){if(driveFences.remove(SD,driveSelected)){driveTool=5;driveToolOffset=0;}else showNotice("Reminder delete failed");driveDeleteUntil=0;}else driveDeleteUntil=millis()+4000;}break;
+      else if(index==3)confirmDanger("Delete reminder","This place reminder is removed.","Delete",[](){if(driveFences.remove(SD,driveSelected)){driveTool=5;driveToolOffset=0;}else showNotice("Reminder delete failed");});
+    break;
   }
 }
