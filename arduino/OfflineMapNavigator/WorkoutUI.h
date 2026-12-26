@@ -40,7 +40,7 @@ constexpr uint8_t kHist = 60;       // most previous workouts kept in RAM
 constexpr uint8_t kHistPage = 5;    // loaded at a time
 constexpr uint16_t kIdx = 400;      // line offsets remembered for history.csv (newest 400)
 constexpr uint8_t kRoutePts = 200;
-constexpr uint8_t kRouteBuf = 12;
+constexpr uint8_t kRouteBuf = 24;
 constexpr uint8_t kTrailPts = 100;
 struct RoutePt { int32_t lat, lon; int16_t alt; uint32_t sec; };
 
@@ -382,6 +382,23 @@ bool appendHistory(const Record &r) {
   f.close();
   return ok;
 }
+// Returns `id`, or one past the highest saved id when it is taken. Deleting removes every line and the route with
+// that id, so two workouts must never share one. Reads the whole file: most workouts are not in `hist`.
+uint32_t unusedId(uint32_t id) {
+  File f = SD.open(kHistory, FILE_READ);
+  if (!f) return id;
+  static char line[560];
+  bool taken = false;
+  uint32_t top = id;
+  while (f.available()) {
+    line[f.readBytesUntil('\n', line, sizeof(line) - 1)] = 0;
+    const uint32_t used = strtoul(line, nullptr, 10);
+    if (used == id) taken = true;
+    if (used > top) top = used;
+  }
+  f.close();
+  return taken ? top + 1 : id;
+}
 bool removeFromHistory(uint32_t id) {
   if (!sdReady) return false;
   File in = SD.open(kHistory, FILE_READ);
@@ -603,8 +620,7 @@ void discardSession() {
 void saveWorkout() {
   if (!sdReady) { showNotice("Insert an SD card to save"); return; }
   ensureHistory();
-  // Keep ids unique even when there is no GPS clock.
-  for (uint8_t i = 0; i < histCount; ++i) if (hist[i].id == cur.id) cur.id += 1;
+  cur.id = unusedId(cur.id);
   char p[40];
   routePath(cur.id, p, sizeof(p));
   if (cur.gps && SD.exists(kActive)) { SD.remove(p); SD.rename(kActive, p); }
@@ -653,10 +669,12 @@ void onFix(uint32_t now, int32_t latE6, int32_t lonE6, float alt) {
       if (trailCount < kTrailPts) ++trailCount;
     }
   }
-  if (routeBufCount < kRouteBuf) {
-    routeBuf[routeBufCount++] = RoutePt{latE6, lonE6, (int16_t)(isfinite(alt) ? alt : 0), ses.elapsedMs(now) / 1000};
-    if (routeBufCount >= kRouteBuf / 2) flushRoute();  // early, so the buffer has room while a save runs
+  if (routeBufCount == kRouteBuf) {  // a very slow save: keep every second point, so the route gets coarser but has no gap
+    for (uint8_t i = 0; i < kRouteBuf / 2; ++i) routeBuf[i] = routeBuf[2 * i + 1];
+    routeBufCount = kRouteBuf / 2;
   }
+  routeBuf[routeBufCount++] = RoutePt{latE6, lonE6, (int16_t)(isfinite(alt) ? alt : 0), ses.elapsedMs(now) / 1000};
+  if (routeBufCount >= 6) flushRoute();  // early, so the buffer has room while a save runs
 }
 
 // Called every loop pass. Cheap when no workout is active.

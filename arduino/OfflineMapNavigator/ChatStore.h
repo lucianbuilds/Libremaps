@@ -35,6 +35,12 @@ inline void refresh(bool sdReady) {
     if (f.isDirectory()) continue;
     unsigned id = 0;
     if (sscanf(f.name(), "c%u.txt", &id) != 1 || id == 0 || id > 65000) continue;
+    if (strstr(f.name(), ".tmp")) continue;
+    if (strstr(f.name(), ".old")) {  // a leftover copy counts only when the real file is missing; load() restores it
+      char file[32];
+      path(uint16_t(id), file, sizeof(file));
+      if (SD.exists(file)) continue;
+    }
     char line[kTitleSize + 8] = {0};
     const size_t n = f.readBytesUntil('\n', line, sizeof(line) - 1);
     line[n] = 0;
@@ -63,7 +69,24 @@ inline uint16_t nextId(bool sdReady) {
   return uint16_t(top + 1);
 }
 
-inline void writeEscaped(File &f, const char *text) {
+// Print target that adds up what is written, so the file can be compared with it afterwards.
+class CheckedFile : public Print {
+ public:
+  explicit CheckedFile(File &file) : file_(file) {}
+  size_t write(uint8_t c) override { return write(&c, 1); }
+  size_t write(const uint8_t *data, size_t length) override {
+    check.add(data, length);
+    size += length;
+    return file_.write(data, length);
+  }
+  NetFetch::WriteCheck check;
+  size_t size = 0;
+
+ private:
+  File &file_;
+};
+
+inline void writeEscaped(Print &f, const char *text) {
   for (const char *p = text; *p; ++p) {
     if (*p == '\\') f.print("\\\\");
     else if (*p == '\n') f.print("\\n");
@@ -79,8 +102,9 @@ inline bool save(uint16_t id, const char *title, bool sdReady) {
   path(id, file, sizeof(file));
   snprintf(temp, sizeof(temp), "%s.tmp", file);
   SD.remove(temp);
-  File f = SD.open(temp, FILE_WRITE);
-  if (!f) return false;
+  File out = SD.open(temp, FILE_WRITE);
+  if (!out) return false;
+  CheckedFile f(out);
   char clean[kTitleSize];
   snprintf(clean, sizeof(clean), "%s", title);
   cleanTitle(clean);
@@ -90,16 +114,29 @@ inline bool save(uint16_t id, const char *title, bool sdReady) {
     writeEscaped(f, Chat::messages[i].text);
     f.print("\n");
   }
-  f.close();
-  SD.remove(file);
-  return SD.rename(temp, file);
+  out.close();
+  if (!f.check.matches(temp, f.size)) { SD.remove(temp); return false; }
+  // Keep the old copy until the new one is in place, so a card error cannot lose the conversation.
+  char old[40];
+  snprintf(old, sizeof(old), "%s.old", file);
+  SD.remove(old);
+  const bool had = SD.exists(file);
+  if (had && !SD.rename(file, old)) { SD.remove(temp); return false; }
+  if (!SD.rename(temp, file)) { if (had) SD.rename(old, file); return false; }
+  if (had) SD.remove(old);
+  return true;
 }
 
 // Loads a conversation into Chat::messages. Returns false when the file is missing.
 inline bool load(uint16_t id, char *title, size_t titleSize, bool sdReady) {
   char file[32];
   path(id, file, sizeof(file));
-  if (!sdReady || !SD.exists(file)) return false;
+  if (!sdReady) return false;
+  if (!SD.exists(file)) {
+    char old[40];
+    snprintf(old, sizeof(old), "%s.old", file);
+    if (!SD.exists(old) || !SD.rename(old, file)) return false;
+  }
   File f = SD.open(file, FILE_READ);
   if (!f) return false;
   Chat::clear();
@@ -139,7 +176,11 @@ inline bool load(uint16_t id, char *title, size_t titleSize, bool sdReady) {
 inline void remove(uint16_t id, bool sdReady) {
   char file[32];
   path(id, file, sizeof(file));
-  if (sdReady) SD.remove(file);
+  if (!sdReady) return;
+  SD.remove(file);
+  char old[40];
+  snprintf(old, sizeof(old), "%s.old", file);
+  SD.remove(old);
 }
 
 // Changes the title line, keeping the messages.

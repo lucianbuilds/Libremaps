@@ -810,6 +810,12 @@ void tapCity(int x, int y) {
       else { queueDownload(selected); showNotice("Updating forecast"); }
     } else if (selected == 0) { navigation.readWeatherNote(weatherNote, sizeof(weatherNote)); page = Page::Daylight; }
     else {
+      for (uint8_t i = selected; i + 1 < WeatherCities::kMaxCities; ++i) {  // these follow the city's position
+        queued[i] = queued[i + 1];
+        memcpy(status[i], status[i + 1], sizeof(status[i]));
+      }
+      queued[WeatherCities::kMaxCities - 1] = false;
+      status[WeatherCities::kMaxCities - 1][0] = 0;
       WeatherCities::remove(selected, sdReady);
       selected = 0;
       scroll = 0;

@@ -1,2 +1,6 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# git apply needs these with their original line endings, also in a Windows clone
+*.patch -text
+xiao_gateway/overlay/** text eol=lf

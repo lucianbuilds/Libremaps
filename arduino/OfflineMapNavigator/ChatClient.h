@@ -48,6 +48,28 @@ inline uint32_t retryAt = 0;  // millis() when the free service should accept ag
 
 inline bool custom() { return settings.url[0] != 0; }
 
+// True for a server on the home network: a private address, or a name such as "nas" or "nas.local".
+inline bool localServer(const char *url) {
+  const char *from = strstr(url, "://");
+  from = from ? from + 3 : url;
+  char host[96];
+  snprintf(host, sizeof(host), "%.*s", int(strcspn(from, "/?#")), from);
+  if (char *at = strrchr(host, '@')) memmove(host, at + 1, strlen(at + 1) + 1);
+  host[strcspn(host, ":")] = 0;
+  IPAddress ip;
+  if (ip.fromString(host))
+    return ip[0] == 10 || ip[0] == 127 || (ip[0] == 192 && ip[1] == 168) || (ip[0] == 172 && ip[1] >= 16 && ip[1] < 32) ||
+           (ip[0] == 100 && ip[1] >= 64 && ip[1] < 128) || (ip[0] == 169 && ip[1] == 254);
+  const char *dot = strrchr(host, '.');
+  return host[0] && (!dot || !strcasecmp(dot, ".local") || !strcasecmp(dot, ".lan") || !strcasecmp(dot, ".home") || !strcasecmp(dot, ".internal"));
+}
+// http:// sends the key unencrypted. That is accepted at home (Ollama and similar have no https), not over the internet.
+inline bool keyExposed() {
+  if (!settings.key[0] || !strncmp(settings.url, "https", 5) || localServer(settings.url)) return false;
+  snprintf(error, sizeof(error), "Not sent: use https:// so your API key stays private");
+  return true;
+}
+
 inline void add(bool user, const char *text) {
   if (count == kMaxMessages) {
     free(messages[0].text);
@@ -125,6 +147,7 @@ inline bool send() {
     snprintf(error, sizeof(error), "Free service is resting; try again in %lus", (unsigned long)((retryAt - millis() + 999) / 1000));
     return false;
   }
+  if (custom() && keyExposed()) return false;
   const size_t cap = kPromptBudget + 1200;
   char *body = (char *)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
   if (!body) { snprintf(error, sizeof(error), "Not enough memory"); return false; }
@@ -214,6 +237,7 @@ inline bool transcribe(const int16_t *pcm, uint32_t samples, char *out, size_t c
   out[0] = 0;
   if (!custom()) { snprintf(error, sizeof(error), "Voice needs your own server (Setup)"); return false; }
   if (!WifiLink::connected()) { snprintf(error, sizeof(error), "Join a Wi-Fi network first"); return false; }
+  if (keyExposed()) return false;
   static const char *kBoundary = "----LibremapsVoice";
   char head[280];
   const int headLen = snprintf(head, sizeof(head),

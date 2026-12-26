@@ -291,24 +291,29 @@ void loadHistory() {
     meshLink.restore(m);
   }
   f.close();
-  if (meshLink.messageCount()) lastSavedUid = lastNotifiedUid = meshLink.message(meshLink.messageCount() - 1).uid;
+  if (meshLink.messageCount()) lastNotifiedUid = meshLink.message(meshLink.messageCount() - 1).uid;
 }
 void saveNewMessages() {
+  static uint32_t retryAt = 0;  // after a card error, wait before trying again
+  if (retryAt && int32_t(millis() - retryAt) < 0) return;
+  retryAt = 0;
   for (uint8_t i = 0; i < meshLink.messageCount(); ++i) {
     const mesh::Message &m = meshLink.message(i);
     if (m.uid <= lastSavedUid || !m.at) continue;
-    lastSavedUid = m.uid;
-    if (!sdReady) continue;
+    if (!sdReady) return;  // try again once the card is back
     SD.mkdir("/mesh");
     File f = SD.open(kHistoryPath, FILE_APPEND);
-    if (!f) continue;
+    if (!f) { retryAt = (millis() + 10000) | 1; return; }
+    for (size_t extra = f.size() % sizeof(Saved); extra && extra < sizeof(Saved); ++extra) f.write((uint8_t)0);  // after a cut-off record
     static Saved s;
     memset(&s, 0, sizeof(s));
     s.magic = kMagic; s.id = m.id; s.from = m.from; s.to = m.to; s.epoch = m.epoch; s.channel = m.channel;
     s.outgoing = m.outgoing; s.state = uint8_t(m.state);
     snprintf(s.text, sizeof(s.text), "%s", m.text);
-    f.write((const uint8_t *)&s, sizeof(s));
+    const bool written = f.write((const uint8_t *)&s, sizeof(s)) == sizeof(s);
     f.close();
+    if (!written) { retryAt = (millis() + 10000) | 1; return; }
+    lastSavedUid = m.uid;
   }
 }
 

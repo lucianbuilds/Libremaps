@@ -311,7 +311,10 @@ void endRide() {
   else {
     char path[40];
     ridePath(r.id, path, sizeof(path));
-    if (!SD.rename(kActiveFile, path)) Serial.println("[BIKE] could not store the route");
+    if (!SD.rename(kActiveFile, path)) {
+      Serial.println("[BIKE] could not store the route");
+      said = "Ride saved, but its route could not be stored";
+    }
     if (!appendRide(r)) said = "Could not save the ride to the card";
   }
   clearRideFile();
@@ -426,7 +429,11 @@ void onFix(uint32_t now, const GeoPoint &p) {
     climb.add(ride.dist, alt);
     ride.elev = climb.gain;
     trackLine.add(p.latE6, p.lonE6);
-    if (pendingCount < 16) pending[pendingCount++] = Fix{p, (int16_t)(isfinite(alt) ? alt : 0), ride.elapsedMs(now) / 1000};
+    if (pendingCount == 16) {  // a very slow save: keep every second point, so the route has no gap
+      for (uint8_t i = 0; i < 8; ++i) pending[i] = pending[2 * i + 1];
+      pendingCount = 8;
+    }
+    pending[pendingCount++] = Fix{p, (int16_t)(isfinite(alt) ? alt : 0), ride.elapsedMs(now) / 1000};
     if (pendingCount >= 8) flushTrack();  // early, so there is room while a save runs
   }
   me = p; haveMe = true;

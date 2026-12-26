@@ -286,6 +286,7 @@ class Reader {
     if (!take('"')) return failed();
     size_t n = 0;
     bool cut = false;
+    uint32_t high = 0;  // first half of a surrogate pair (characters such as emoji)
     auto put = [&](char c) {
       if (!out || cut) return;
       if (n + 1 < cap) out[n++] = c;
@@ -302,10 +303,12 @@ class Reader {
       if (c < 0) return failed();
       if (c == '"') break;
       if (c != '\\') {
+        high = 0;
         put(char(c));
         continue;
       }
       c = get();
+      if (c != 'u') high = 0;
       if (c == 'u') {
         uint32_t u = 0;
         for (int i = 0; i < 4; ++i) {
@@ -313,11 +316,22 @@ class Reader {
           if (h < 0) return failed();
           u = u * 16 + (h <= '9' ? h - '0' : (h | 32) - 'a' + 10);
         }
-        if (u < 0x80) put(char(u));
+        if (u >= 0xD800 && u < 0xDC00) { high = u; continue; }  // first half of a pair
+        if (u >= 0xDC00 && u <= 0xDFFF) {
+          if (!high) continue;
+          u = 0x10000 + ((high - 0xD800) << 10) + (u - 0xDC00);
+        }
+        high = 0;
+        if (u >= 0x10000) {
+          put(char(0xF0 | (u >> 18)));
+          put(char(0x80 | ((u >> 12) & 63)));
+          put(char(0x80 | ((u >> 6) & 63)));
+          put(char(0x80 | (u & 63)));
+        } else if (u < 0x80) put(char(u));
         else if (u < 0x800) {
           put(char(0xC0 | (u >> 6)));
           put(char(0x80 | (u & 63)));
-        } else if (u < 0xD800 || u > 0xDFFF) {
+        } else {
           put(char(0xE0 | (u >> 12)));
           put(char(0x80 | ((u >> 6) & 63)));
           put(char(0x80 | (u & 63)));

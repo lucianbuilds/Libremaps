@@ -68,6 +68,7 @@ constexpr uint32_t kSlots = 16384, kMaxCorridor = 6000;
 MapDl::TileId *corridor = nullptr;     // tiles along a trail
 uint16_t *slots = nullptr;             // hash of corridor entries (index + 1)
 uint32_t corridorCount = 0;
+bool longTrail = false;                // the trail has more tiles than fit in `corridor`
 
 bool ensure() {
   if (s) return true;
@@ -196,25 +197,43 @@ struct Ordered {
   MapDl::TileId id;
   float distance;
 };
-void addCorridor(int32_t row, int32_t col) {
+int cellNear(double lat, double lon) {  // like cellOf, pulling points just outside onto the edge
+  return cellOf(constrain(lat, s->s, s->n - 1e-7), constrain(lon, s->w, s->e - 1e-7));
+}
+int cellOfTile(int32_t row, int32_t col) {
+  const MapGen::Bounds b = MapGen::tileBounds(row, col, s->km);
+  return cellNear((double(b.minLat) + b.maxLat) / 2e6, (double(b.minLon) + b.maxLon) / 2e6);
+}
+void addCorridor(int32_t row, int32_t col, bool picked) {
   uint32_t at = (uint32_t(row) * 73856093u ^ uint32_t(col) * 19349663u) & (kSlots - 1);
   while (slots[at]) {
     const MapDl::TileId &t = corridor[slots[at] - 1];
     if (t.row == row && t.col == col) return;
     at = (at + 1) & (kSlots - 1);
   }
-  if (corridorCount >= kMaxCorridor) return;
+  if (picked && !s->cells[cellOfTile(row, col)]) return;
+  if (corridorCount >= kMaxCorridor) {
+    if (!picked) {  // recount() collects the tiles again once squares are chosen
+      longTrail = true;
+      s->cells[cellOfTile(row, col)] = true;
+    }
+    return;
+  }
   corridor[corridorCount] = {row, col};
   slots[at] = uint16_t(++corridorCount);
 }
 // Walks along the trail and collects the tiles within the chosen width of it. The cost
-// follows the length of the trail, not the size of the box around it.
-void buildCorridor() {
+// follows the length of the trail, not the size of the box around it. `picked`: only in the chosen squares.
+void buildCorridor(bool picked = false) {
   corridorCount = 0;
   memset(slots, 0, kSlots * sizeof(uint16_t));
   const float km = s->km;
   const double scale = fmax(0.2, cos(s->lat * 0.017453292519943295));
   const double padLat = (s->bufferKm + 0.05) / 111.32, padLon = padLat / scale;
+  // What the step before collected in each row (rows repeat every 16; a step covers fewer). Most steps add nothing
+  // new, and looking every tile up again took over a minute on a trail across several states (slow 64-bit math).
+  struct Row { int32_t row, first, last; double lonStep; } rows[16];
+  for (Row &r : rows) r.row = INT32_MIN;
   for (uint32_t i = 3; i < line->size; i += 2) {
     const float aLat = line->data[i - 3], aLon = line->data[i - 2], bLat = line->data[i - 1], bLon = line->data[i];
     if (isnan(aLat) || isnan(bLat)) continue;
@@ -222,14 +241,19 @@ void buildCorridor() {
     const int steps = 1 + int(sqrt(dx * dx + dy * dy) / 0.25);
     for (int step = 0; step <= steps; ++step) {
       const double lat = aLat + (bLat - aLat) * double(step) / steps, lon = aLon + (bLon - aLon) * double(step) / steps;
-      for (int32_t row = MapGen::rowOf(lat - padLat, km); row <= MapGen::rowOf(lat + padLat, km); ++row)
-        for (int32_t col = MapGen::colOf(lon - padLon, row, km); col <= MapGen::colOf(lon + padLon, row, km); ++col) addCorridor(row, col);
+      const int32_t lastRow = MapGen::rowOf(lat + padLat, km);
+      for (int32_t row = MapGen::rowOf(lat - padLat, km); row <= lastRow; ++row) {
+        Row &r = rows[row & 15];
+        if (r.row != row) r = {row, 0, -1, MapGen::lonStep(row, km)};
+        const int32_t first = (int32_t)floor((lon - padLon) / r.lonStep), last = (int32_t)floor((lon + padLon) / r.lonStep);
+        for (int32_t col = first; col <= last; ++col)
+          if (col < r.first || col > r.last) addCorridor(row, col, picked);
+        r.first = first;
+        r.last = last;
+      }
     }
     if ((i & 511) == 1) delay(0);
   }
-}
-int cellNear(double lat, double lon) {  // like cellOf, pulling points just outside onto the edge
-  return cellOf(constrain(lat, s->s, s->n - 1e-7), constrain(lon, s->w, s->e - 1e-7));
 }
 // Walks the tiles of the area. Fills `out` (when given) up to kMaxTiles; returns how many there are.
 uint32_t walkTiles(Ordered *out) {
@@ -279,6 +303,7 @@ uint32_t walkTiles(Ordered *out) {
   return count;
 }
 void recount() {
+  if (s->trail && longTrail) buildCorridor(true);
   const uint32_t n = walkTiles(nullptr);
   s->tooMany = n > MapDl::kMaxTiles;
   s->tiles = uint16_t(min<uint32_t>(n, 60000));
@@ -309,11 +334,9 @@ void makeGrid() {
 void preselect() {
   for (int i = 0; i < kMaxCells; ++i) s->cells[i] = false;
   if (s->trail) {  // every square that holds part of the corridor
+    longTrail = false;
     buildCorridor();
-    for (uint32_t i = 0; i < corridorCount; ++i) {
-      const MapGen::Bounds b = MapGen::tileBounds(corridor[i].row, corridor[i].col, s->km);
-      s->cells[cellNear((double(b.minLat) + b.maxLat) / 2e6, (double(b.minLon) + b.maxLon) / 2e6)] = true;
-    }
+    for (uint32_t i = 0; i < corridorCount; ++i) s->cells[cellOfTile(corridor[i].row, corridor[i].col)] = true;
     return;
   }
   const int total = s->rows * s->cols;

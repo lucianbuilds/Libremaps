@@ -10,7 +10,7 @@
 namespace cardwriter {
 struct Job {
   const char *appendPath, *writePath;  // must stay valid until the job is done
-  char append[800], write[720];        // text added to the first file, and the new contents of the second
+  char append[960], write[720];        // text added to the first file, and the new contents of the second
   uint16_t appendLen, writeLen;        // 0: leave that file alone
 };
 Job job;
