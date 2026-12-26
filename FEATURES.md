@@ -1,7 +1,8 @@
 # Libremaps: current interface and driving tools
 
-Home contains **Maps, Driving, Waypoints, Compass, Settings, Other**. Maps and
-Driving share the first row. Emergency, Bookmarks, Routes, Elevation and
+Home contains **Maps, Driving, Waypoints, Compass, Settings, Workout, Weather,
+Assistant, Calculator, Trails, Meshtastic, Bike**.
+Emergency, Bookmarks, Routes, Elevation and
 Device information are in Settings. Home has no GPS/offline sentence or map
 copyright footer. Maps retains its OpenStreetMap attribution.
 
@@ -169,13 +170,13 @@ replacing geofences.bin replaces the saved reminder list.
 
 ## Wireless and verification
 
-Meshtastic is absent from the launcher and app settings; its protocol/framework
-code remains for later use. No network/radio start path is exposed. The display
-stops any enabled Bluetooth controller at startup. Wi-Fi is station-only: it is off
-at boot, starts when the user turns it on in Settings → Wi-Fi (or when "On at
-boot" is set), and shows a 1–3 bar icon in the top bar while connected. Saved
-network passwords are stored in flash. The Meshtastic radio remains gated off
-and has its own firmware; this display cannot control its RF power.
+Meshtastic is on the home screen. It talks to the optional XIAO radio board over one
+wire (screen GPIO44 to XIAO D3 / GPIO4, plus ground) and has no effect without it. The
+XIAO runs its own firmware from `xiao_gateway`, and once connected it can transmit
+messages and, if sharing is on, positions. The display stops any enabled Bluetooth
+controller at startup. Wi-Fi is station-only: it is off at boot, starts when the user
+turns it on in Settings > Wi-Fi (or when "On at boot" is set), and shows a 1-3 bar
+icon in the top bar while connected. Saved network passwords are stored in flash.
 
 See VALIDATION.md for compile and host-test results. New display appearance,
 touch interactions, SD concurrency, audio, receiver status transitions, and RF

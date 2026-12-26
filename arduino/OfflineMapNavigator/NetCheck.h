@@ -16,7 +16,7 @@
 
 namespace NetCheck {
 // Keep in step with the release written to version.json (tools/make_version_json.py).
-constexpr const char *kFirmwareVersion = "2026.12.01";
+constexpr const char *kFirmwareVersion = "1.0.0";
 constexpr const char *kManifestUrl = "https://raw.githubusercontent.com/lucianbuilds/Libremaps/main/version.json";
 constexpr size_t kMaxManifestBytes = 2048;
 constexpr uint32_t kTimeoutMs = 10000;

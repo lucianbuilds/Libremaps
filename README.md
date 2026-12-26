@@ -4,12 +4,13 @@ Offline maps, navigation, camera advisories, driving dashboards and local SD too
 for the Hosyond / LCDWIKI ES3C35P ESP32-S3 display with its built-in speaker.
 Based on ESP Mapper and Flockalert, with a separate Git project and firmware.
 
-The current launcher has **Maps, Driving, Waypoints, Compass, Settings, Other**.
-Driving is next to Maps; Other contains the secondary apps. GPS / Power is in
-Settings. Settings > Apps groups app preferences, including Compass and Elevation
-under Maps. The status bar shows GPS-derived time, receiver state / quality, and
-battery, with a Maps-only visibility switch. Wireless transmission stays disabled;
-Meshtastic source/framework is retained without a launcher or connection entry.
+The home screen has **Maps, Driving, Waypoints, Compass, Settings, Workout, Weather,
+Assistant, Calculator, Trails, Meshtastic, Bike**. Emergency, Bookmarks, Routes,
+Elevation and Device information are in Settings. Settings > Apps groups app
+preferences. The status bar shows the time, GPS state, Wi-Fi and battery. Wi-Fi is
+off until you turn it on. Meshtastic needs the optional XIAO radio board running the
+firmware in [xiao_gateway](xiao_gateway/README.md); radio messages between two
+nodes have not been fully tested.
 
 Waypoints have rename, delete, drag-to-move, favorite, and hidden-SD-archive actions.
 Map opening shows the shared startup-style loading screen without a fixed wait.
