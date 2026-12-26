@@ -38,11 +38,20 @@ GeoPoint MapInteraction::pointAtScreen(const MapView &view, float x, float y,
 void MapInteraction::project(const GeoPoint &point, const MapView &view,
                              uint16_t width, uint16_t height, float &x, float &y) {
   if(!width||!height||!isfinite(view.metersPerPixel)||view.metersPerPixel<=0){x=y=NAN;return;}
-  double deltaLongitude = (double)point.lonE6 - view.center.lonE6;
-  if (deltaLongitude > 180000000.0) deltaLongitude -= 360000000.0;
-  if (deltaLongitude < -180000000.0) deltaLongitude += 360000000.0;
-  x = width * 0.5 + deltaLongitude * longitudeScale(view.center.latE6) / view.metersPerPixel;
-  y = height * 0.5 - ((double)point.latE6 - view.center.latE6) * 0.11132 / view.metersPerPixel;
+  // Runs for every vertex of a map frame. This chip does double precision in software, so the
+  // scale is worked out once per view and the vertex uses whole-number offsets and float.
+  static int32_t cachedLatitude=INT32_MIN;
+  static float cachedMeters=0,scaleX=0,scaleY=0;
+  if(view.center.latE6!=cachedLatitude||view.metersPerPixel!=cachedMeters){
+    cachedLatitude=view.center.latE6;cachedMeters=view.metersPerPixel;
+    scaleX=(float)(longitudeScale(cachedLatitude)/cachedMeters);
+    scaleY=(float)(0.11132/cachedMeters);
+  }
+  int32_t deltaLongitude=point.lonE6-view.center.lonE6;
+  if(deltaLongitude>180000000L)deltaLongitude-=360000000L;
+  if(deltaLongitude<-180000000L)deltaLongitude+=360000000L;
+  x=width*0.5f+deltaLongitude*scaleX;
+  y=height*0.5f-(point.latE6-view.center.latE6)*scaleY;
 }
 void MapInteraction::zoomAtScreen(MapView &view, float factor, float x, float y,
                                   uint16_t width, uint16_t height,

@@ -1,4 +1,5 @@
 #pragma once
+#include "Busy.h"
 // Update check and network time. Runs only from a user action while Wi-Fi is
 // joined. It makes one HTTPS GET to the public Libremaps manifest and sends no
 // device identifiers. The server's Date header sets the clock, so the top bar
@@ -15,7 +16,7 @@
 
 namespace NetCheck {
 // Keep in step with the release written to version.json (tools/make_version_json.py).
-constexpr const char *kFirmwareVersion = "2026.12.01";
+constexpr const char *kFirmwareVersion = "1.0.0";
 constexpr const char *kManifestUrl = "https://raw.githubusercontent.com/lucianbuilds/Libremaps/main/version.json";
 constexpr size_t kMaxManifestBytes = 2048;
 constexpr uint32_t kTimeoutMs = 10000;
@@ -152,7 +153,7 @@ inline bool parseHttpDate(const char *text, time_t &out) {
 
 // Sets the clock from a HEAD request's Date header. Used when Wi-Fi joins, so the
 // time is known without a GPS fix. Blocks for up to a few seconds.
-inline bool syncClock() {
+inline bool syncClock(bool forceHttps = false) {
   if (!WifiLink::connected()) return false;
   IPAddress resolved;
   lastDnsOk = WiFi.hostByName(kManifestHost, resolved) == 1;
@@ -168,6 +169,13 @@ inline bool syncClock() {
   if (!clockValid) {
     clockValid = true;
     clockSource = "NTP";
+  }
+  // The clock is already valid. The HTTPS request below only refines it, and its TLS buffers
+  // briefly use most of the internal RAM, which makes SD reads (the map) fail. Skip it unless
+  // asked (the serial "sync" command).
+  if (!forceHttps) {
+    lastSyncCode = 0;
+    return true;
   }
   WiFiClientSecure client;
   NetFetch::useBundle(client);
@@ -198,6 +206,7 @@ inline bool syncClock() {
 // Fetches the manifest and records the result in `last`. Blocks for up to a few
 // seconds, so call it from the main loop after the screen has been drawn.
 inline void check() {
+  Busy::Scope busy;
   if (!WifiLink::connected()) {
     last.status = Status::NoWifi;
     return;

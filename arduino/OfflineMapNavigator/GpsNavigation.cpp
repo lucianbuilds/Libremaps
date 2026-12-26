@@ -47,30 +47,6 @@ uint32_t GpsNavigation::utcEpoch()const{
 }
 GpsNavigation::Update GpsNavigation::poll(){
   Update result;result.point=position_;
-  if(gateway_){
-    GatewayGps::Sample s;if(!gateway_->take(s))return result;
-    if(!s.valid||!gateway_->live(millis())){result.rejectionChanged=rejected_;rejected_=false;utcValid_=false;return result;}
-    const bool hadFix=filter_.hasTrustedFix();
-    if(s.reset){filter_=GpsFixFilter{};motion_=GpsMotionFilter{};}
-    const float speed=isfinite(s.speed)&&s.speed<=CONFIG_GPS_MAX_SPEED_MPS*3.6f?s.speed:NAN;
-    const bool interrupted=s.gap||(filter_.hasTrustedFix()&&filter_.age(s.receivedAt)>=CONFIG_TRACK_MAX_FIX_GAP_MS);
-    result.received=true;const auto decision=filter_.sample(s.point,s.receivedAt,speed/3.6f);
-    const bool rejected=decision==GpsFixFilter::Decision::Pending||decision==GpsFixFilter::Decision::Invalid;
-    result.rejectionChanged=rejected!=rejected_;rejected_=rejected;
-    result.reacquired=decision==GpsFixFilter::Decision::Reacquired;if(rejected)return result;
-    result.trackGap=hadFix&&(interrupted||result.reacquired);binary_=false;
-    position_=result.point=motion_.sample(s.point,speed,s.receivedAt,result.trackGap);
-    speed_=speed;if(motion_.held()&&isfinite(speed_))speed_=0;
-    course_=s.course;altitude_=s.altitude;hdop_=s.hdop;pdop_=s.pdop;satellites_=s.satellites;
-    speedAt_=courseAt_=altitudeAt_=hdopAt_=satellitesAt_=dateAt_=timeAt_=s.receivedAt;
-    uint32_t days=s.epoch/86400UL,seconds=s.epoch%86400UL;int year=1970,month=1;
-    auto leap=[](int y){return y%4==0&&(y%100!=0||y%400==0);};
-    while(days>=uint32_t(365+leap(year)))days-=365+leap(year++);
-    const int months[]={31,28,31,30,31,30,31,31,30,31,30,31};
-    while(days>=uint32_t(months[month-1]+(month==2&&leap(year)))){days-=months[month-1]+(month==2&&leap(year));++month;}
-    utc_={year,month,int(days+1),int(seconds/3600),int((seconds/60)%60),int(seconds%60)};utcValid_=true;
-    return result;
-  }
   UbxReceiver::Sample ubx;
   if(ubx_&&ubx_->take(ubx)){
     if(uint32_t(millis()-ubx.receivedAt)>=CONFIG_GPS_STALE_MS)return result;

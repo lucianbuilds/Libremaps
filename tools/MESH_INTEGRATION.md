@@ -1,3 +1,5 @@
+> **Superseded (2026-12-02):** the touchscreen client described here (`MeshtasticClient`, `MeshProto`, `MeshStore`) was removed. The Meshtastic app now lives in `arduino/OfflineMapNavigator/MeshLink.*` and `MeshApp.h`. The XIAO node wiring and PROTO settings below still apply.
+
 # Radio integration status
 
 ## Selected architecture

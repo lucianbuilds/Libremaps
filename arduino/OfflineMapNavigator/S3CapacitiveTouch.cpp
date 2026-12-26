@@ -22,14 +22,22 @@ bool S3CapacitiveTouch::begin(int sda,int scl){
 #endif
   delay(100);return probe();
 }
+// One failed I2C transfer used to switch touch off for a second. Repeat the last answer
+// instead, and give up only after five failures in a row. False means it gave up.
+bool S3CapacitiveTouch::failedRead(uint16_t &x,uint16_t &y,Result &result){
+  if(++failures_<5){x=lastX_;y=lastY_;result=last_;return true;}
+  failures_=0;healthy_=false;lastProbe_=millis();last_=Result::Released;return false;
+}
 S3CapacitiveTouch::Result S3CapacitiveTouch::read(uint16_t &x,uint16_t &y,uint8_t rotation,bool swap,bool invertX,bool invertY){
   if(!ready_)return Result::Invalid;
   if(!healthy_&&(uint32_t(millis()-lastProbe_)<1000||!probe()))return Result::Invalid;
-  uint8_t info=0,points[35];
-  if(!registers(0x0010,&info,1)){healthy_=false;lastProbe_=millis();return Result::Invalid;}
-  if(!(info&8))return Result::Released;
-  if(!registers(0x0014,points,points_*7)){healthy_=false;lastProbe_=millis();return Result::Invalid;}
-  return decode(points,points_*7,points_,x,y,rotation,swap,invertX,invertY);
+  uint8_t info=0,points[35];Result repeated;
+  if(!registers(0x0010,&info,1))return failedRead(x,y,repeated)?repeated:Result::Invalid;
+  if(!(info&8)){failures_=0;return last_=Result::Released;}
+  if(!registers(0x0014,points,points_*7))return failedRead(x,y,repeated)?repeated:Result::Invalid;
+  failures_=0;last_=decode(points,points_*7,points_,x,y,rotation,swap,invertX,invertY);
+  if(last_==Result::Pressed){lastX_=x;lastY_=y;}
+  return last_;
 }
 S3CapacitiveTouch::Result S3CapacitiveTouch::decode(const uint8_t *points,size_t size,uint8_t count,
     uint16_t &x,uint16_t &y,uint8_t rotation,bool swap,bool invertX,bool invertY){

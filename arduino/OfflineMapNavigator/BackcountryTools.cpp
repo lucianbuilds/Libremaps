@@ -457,6 +457,11 @@ bool sampleElevation(fs::FS &card, double latitude, double longitude,
   static fs::File cached;
   static fs::FS *cachedCard = nullptr;
   static char cachedPath[96]{};
+  // Looking for a file that is not on the card takes 60 to 90 ms, and this is asked
+  // every second while moving. Remember the last missing tile for ten minutes.
+  static char missingPath[96]{};
+  static uint32_t missingAt = 0;
+  if (!strcmp(path,missingPath) && uint32_t(millis()-missingAt) < 600000) return false;
   if (!cached || cachedCard != &card || strcmp(path,cachedPath)) {
     if (cached) cached.close();
     cached = card.open(path,FILE_READ);
@@ -466,7 +471,13 @@ bool sampleElevation(fs::FS &card, double latitude, double longitude,
       memcpy(path+length-3,"HGT",3);
       cached = card.open(path,FILE_READ);
     }
-    if (!cached) return false;
+    if (!cached) {
+      memcpy(path+strlen(path)-3,"hgt",3);
+      snprintf(missingPath,sizeof(missingPath),"%s",path);
+      missingAt = millis();
+      return false;
+    }
+    missingPath[0] = 0;
     cachedCard = &card;
     // Store lowercase so the next sample can reuse uppercase files too.
     size_t length = strlen(path);

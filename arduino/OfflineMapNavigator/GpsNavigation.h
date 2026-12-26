@@ -3,7 +3,6 @@
 #include "GpsFixFilter.h"
 #include "GpsMotionFilter.h"
 #include "UbxReceiver.h"
-#include "GatewayGps.h"
 
 // Converts parsed receiver fields into one coherent, trusted navigation sample.
 // Receiving bytes never mutates this snapshot: poll() belongs to the main loop.
@@ -19,12 +18,7 @@ class GpsNavigation {
   explicit GpsNavigation(TinyGPSPlus &receiver,UbxReceiver *ubx=nullptr):receiver_(receiver),ubx_(ubx){}
   Update poll();
   void reset(){filter_=GpsFixFilter{};motion_=GpsMotionFilter{};rejected_=false;utcValid_=binary_=false;}
-  void useGateway(GatewayGps *gateway){
-    gateway_=gateway;reset();
-    if(receiver_.location.isUpdated()){receiver_.location.lat();receiver_.location.lng();}
-  }
-  bool gatewaySource()const{return gateway_!=nullptr;}
-  bool live() const { return !rejected_&&filter_.fresh(millis())&&(!gateway_||gateway_->live(millis())); }
+  bool live() const { return !rejected_&&filter_.fresh(millis()); }
   bool rejected() const { return rejected_; }
   uint32_t age() const { return filter_.age(millis()); }
   uint32_t rejectedCount() const { return filter_.rejectedCount(); }
@@ -45,7 +39,6 @@ class GpsNavigation {
   float receiverSpeedKmph();
   TinyGPSPlus &receiver_;
   UbxReceiver *ubx_=nullptr;
-  GatewayGps *gateway_=nullptr;
   bool binary_=false;
   float pdop_=NAN;
   GpsFixFilter filter_;

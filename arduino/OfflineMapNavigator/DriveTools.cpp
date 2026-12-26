@@ -173,7 +173,8 @@ float SpeedLimits::limit(const GeoPoint&p,float course)const{
 }
 void SpeedLimits::poll(fs::FS &card,uint32_t now,const GeoPoint&p,float course,float speed){
   if(!busy){
-    if(started_&&now-last_<1000)return;started_=true;last_=now;failed=false;
+    // A missing file takes about 60 ms to look for, so ask again only every ten minutes.
+    if(started_&&now-last_<(missing?600000UL:1000UL))return;started_=true;last_=now;failed=false;
     file_=card.open("/drive/speed-limits.bin");missing=!file_;if(missing){matched=NAN;return;}
     if(!header(file_,"FMSPD001")||!read(file_,&remaining_,4)||remaining_>4096||file_.size()!=12+remaining_*sizeof(SpeedSegment)){failed=true;pause();return;}
     origin_=p;course_=isfinite(speed)&&speed>=3?course:NAN;best_=second_=1e9;candidate_=NAN;name_[0]=0;busy=true;

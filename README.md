@@ -4,12 +4,13 @@ Offline maps, navigation, camera advisories, driving dashboards and local SD too
 for the Hosyond / LCDWIKI ES3C35P ESP32-S3 display with its built-in speaker.
 Based on ESP Mapper and Flockalert, with a separate Git project and firmware.
 
-The current launcher has **Maps, Driving, Waypoints, Compass, Settings, Other**.
-Driving is next to Maps; Other contains the secondary apps. GPS / Power is in
-Settings. Settings > Apps groups app preferences, including Compass and Elevation
-under Maps. The status bar shows GPS-derived time, receiver state / quality, and
-battery, with a Maps-only visibility switch. Wireless transmission stays disabled;
-Meshtastic source/framework is retained without a launcher or connection entry.
+The home screen has **Maps, Driving, Waypoints, Compass, Settings, Workout, Weather,
+Assistant, Calculator, Trails, Meshtastic, Bike**. Emergency, Bookmarks, Routes,
+Elevation and Device information are in Settings. Settings > Apps groups app
+preferences. The status bar shows the time, GPS state, Wi-Fi and battery. Wi-Fi is
+off until you turn it on. Meshtastic needs the optional XIAO radio board running the
+firmware in [xiao_gateway](xiao_gateway/README.md); radio messages between two
+nodes have not been fully tested.
 
 Waypoints have rename, delete, drag-to-move, favorite, and hidden-SD-archive actions.
 Map opening shows the shared startup-style loading screen without a fixed wait.
@@ -335,17 +336,39 @@ hand-maintained data in the other folders.
 
 ## Controls and backcountry tools
 
-The hamburger opens a paged sidebar. Prev/Next moves through items. Every list
-and Settings page uses larger rows, and glove mode enlarges them further. Search,
-zoom and the arrow-shaped Locate control remain on the map. The SOS button opens
-the emergency screen directly.
+The hamburger opens a sidebar. Lists scroll by dragging (Settings > General >
+Scrolling lists; turn it off to get Prev/Next buttons instead). Every list
+and Settings page uses larger rows, and glove mode enlarges them further.
 
-On first boot, when flash has no saved setup, the device asks eight questions:
+**Getting home:** tap the grey bar at the bottom centre of any screen, or press
+the BOOT button (GPIO0). Both always go to the home screen.
+
+**Top bar:** the clock, then a spinning circle while a slow task runs (a download,
+search, chat reply or Wi-Fi join), then the satellite icon (green with a fix, red
+without one, absent when no GPS receiver talks to the board), then Wi-Fi, then the
+battery. **Settings > Autostart** opens Maps (last position), Driving, Weather or
+Workout once the device has started, for cars and bikes. **Settings > Help** has eight
+topics of common problems with expandable answers. Search,
+zoom and the arrow-shaped Locate control remain on the map. **Settings >
+Emergency** shows large coordinates.
+
+On first boot, when flash has no saved setup, the device asks nine questions:
 units, theme, clock format (12- or 24-hour), time zone, daylight saving time,
-GPS TX pin confirmation, camera warnings, and glove mode. Each answer applies
+GPS TX pin confirmation, camera warnings, keyboard layout, and glove mode. Each answer applies
 at once. Skip setup keeps the current values. Setup does not run again after
 either path; every answer stays editable in Settings. The GPS pin itself is
 set in GPS settings, not in setup.
+
+Settings → Wi-Fi turns Wi-Fi on or off, lists nearby networks with their signal
+and lock state, and joins one. Open networks join at once; secured networks ask
+for a password on the keyboard. Joined networks are remembered, up to four, and
+their passwords are stored in flash. Wi-Fi is off at boot unless "On at boot" is
+set. While connected, a Wi-Fi icon with 1–3 bars sits in the top bar.
+
+**Download maps** (Maps menu, or Settings > Apps > Maps, needs Wi-Fi) fetches OpenStreetMap data and
+builds map tiles on the SD card: the area nearby, a searched city (tap grid squares), or a named trail
+or park. Tiles are saved block by block, nearest first, so a stopped download keeps what it finished
+and can be resumed. See [tools/MAP_DOWNLOADS.md](tools/MAP_DOWNLOADS.md).
 
 Drag the map to browse, double-tap to zoom at the tapped location, and hold on a
 map location to save a pin without a GPS fix. The Locate arrow is filled while
@@ -414,7 +437,7 @@ Glove mode also provides a paged keyboard with larger keys.
   calibrated sensor. The Calibrate compass screen captures a complete level
   rotation and saves calibration in device settings. Heading compensates for
   landscape/portrait changes relative to the calibration orientation.
-- **Emergency / home:** large coordinates, battery, fix age, and saved-home
+- **Emergency (in Settings):** large coordinates, battery, fix age, and saved-home
   distance and arrow. With a valid heading the arrow is relative to the device;
   otherwise it is explicitly north-up. A stale fix is labeled. It provides
   on-device information and does not transmit a distress message.
@@ -431,7 +454,74 @@ Glove mode also provides a paged keyboard with larger keys.
   leak a rejected position's telemetry into navigation. These configurable checks
   reduce isolated spikes, but cannot establish that a consistently wrong fix is
   accurate. Keep an independent navigation reference.
-- **Daylight / weather:** offline sunrise/sunset from GPS date and coordinates.
+- **Camera data download:** (Settings > Apps > Maps > Camera data download, needs Wi-Fi) adds
+  ALPR cameras mapped in OpenStreetMap near the map position (25, 50 or 100 km) to the SD
+  camera tiles, then rebuilds the camera health index. It only adds cameras and never removes
+  any. The request goes to the public Overpass API and carries only the search rectangle.
+- **Search Online:** in Maps > Search, a "Search Online" button appears while Wi-Fi is joined.
+  It looks up places, streets, addresses and points of interest by name through OpenStreetMap
+  Nominatim; tapping a result previews it on the map like an offline result.
+- **Calculator:** (Other > Calculator, works offline) Basic, Sci and Graph tabs. Basic has the
+  usual keys plus Ans, square root, square and reciprocal. Sci adds trig and inverse trig,
+  hyperbolic, ln, log, exp, powers, roots, factorial, percent, pi, e and a Deg/Rad switch, with
+  implicit multiplication (2pi, 3(4+1)). Graph takes two functions of x (y1, y2); Plot opens the
+  graph: drag to pan, - / + to zoom, Fit to scale to the curves, tap to trace x and y.
+- **Trails:** (main launcher, green tile, nature colours) Saved trails plus named trails read from the
+  map on the card around you. Search sits at the top. Favorites come first, then trails within 10 km, then
+  the rest. Every row has the activity icon (hike, bike, ski or row), the name and length, a blue workout
+  button and a green go button (enter icon). Go opens a light map: your dot follows you, drag to pan (that
+  stops following), + and - zoom, and the arrow button turns following off and on. Workout opens the
+  Workout app with the trail already chosen: pick hike, bike, ski or row, then the goal, and go; the live
+  trail view draws the trail in green. Tap a row for rename, favorite, activity, view, workout, save (map
+  trails) and delete. Starting a hike, bike, ski or row workout within 150 m of a saved trail offers to
+  follow it. Record a new one from the Maps menu: **New trail (record)**, then tap the red bar to stop.
+  Files: `/trails/index.csv` and `/trails/t<id>.csv`; old `/tracks/hike_*.csv` archives are imported once.
+  Folders: the "+" next to Search makes a folder (up to 8). Tap a folder to open or close it, "..." renames, favorites or
+  deletes it (its trails go back to the main list). In a trail's page, Folder moves it through None, your folders and Roads.
+  Map trails with street names (Main Street, Oak Rd and so on) sit in the Roads folder at the bottom; Settings > Apps > Trails
+  > Hide roads removes them from the list.
+  Recording is not kept if the board restarts while it runs.
+- **Workout:** (main launcher, works offline; the SD card is needed to save) Opening it goes straight
+  to the workout list (icons for Run, Walk, Hike, Bike, Weight lift, Row, Swim, Elliptical, HIIT, Yoga,
+  Stretching, Ski, Other; a route icon marks the ones that can record GPS). **Choose for me** picks a
+  random no-equipment workout (run, walk, hike, HIIT, yoga, stretching) for 5, 15, 30, 45 or 60 minutes,
+  with a pace choice for run, walk and hike; Shuffle re-rolls. Weight lift asks for a muscle group (legs,
+  abs, chest, back, shoulders, other, or skip). Workouts that cover no distance offer only a Time goal or
+  none; the rest also offer distance in mi/km. Pacing is a pace, a speed (bike, ski) or a 500 m split
+  (row, with 2 km and 5 km estimates; with GPS off the distance is estimated from the target split).
+  Live tracking has Pause, End and Lap / Add Set. For run, hike, bike, ski and row, swipe sideways between
+  the stats and the **Trail view** (a heading-up map from the offline map pack with the street or trail
+  name at top left, side streets and the path behind you; rowing shows **Water view** and the water's
+  name). Cancel on the list opens the menu: Settings, Repeat last, then previous workouts five at a time
+  with a More button (history is read from the SD card only once, then on More). Paused and the end Summary
+  show time, distance, pace, elevation, calories, splits and the route; Save, Resume or Discard. A workout
+  interrupted by a reboot can be resumed. Files live in `/workouts/`. Visual notices only (no sound).
+- **Bike:** choosing Bike in the Workout app opens the Bike app (`BikeUI.h`; ES3C35P only, other boards keep
+  the Bike workout). **Find nearby trails** lists named trails within half a mile from the map on the card and
+  from the Trails app; **Search trails** looks by name, nearest first, up to 25 miles out. Each trail shows its
+  length, climb and a difficulty (Easy, Moderate, Intermediate, Technical) worked out from the elevation files;
+  without one there is no climb and no rating. The map packs do not say whether bikes are allowed on a trail.
+  Tap a trail to start riding it, or use **Free Ride**. The ride map turns with you or stays north up, and the
+  tab above the speed opens time, climb and grade. Rides are saved in `/bike/` and continue after a restart.
+  Settings has low power mode, the default map orientation and the screen brightness.
+- **Assistant math keyboard:** the Assistant's message bar has a Math button. It opens the scientific
+  keypad: Abc switches to the regular keyboard (with what you typed), Ask AI sends "Explain step by
+  step: ..." to the assistant, and Note adds the device's own answer to the conversation.
+- **Assistant:** (Other > Assistant, needs Wi-Fi) a plain chat. By default it uses the free
+  Pollinations service with no account (about one reply per 45 seconds, short chats). Setup
+  can point it at any OpenAI-compatible server instead (Ollama, LM Studio, a hosted API). Your
+  messages are sent to that service, so do not share private information. The Mic button
+  records up to 8 seconds with the board's microphone: with your own server that has speech
+  to text (`/audio/transcriptions`, such as a Whisper server) it becomes a message; otherwise
+  the recording is saved to `/voice` on the SD card as a voice note.
+- **Weather:** (Other > Weather, needs Wi-Fi to download) an iOS-style city list and
+  forecast page. Cards show a sky tint, icon, temperature and H/L. The forecast page has
+  hourly and 14-day views and ten detail tiles: feels like, humidity, wind, precipitation,
+  pressure, visibility, UV, cloud cover, dew point and sun times. Drag to scroll. Up to six
+  cities (My location plus searched cities) are stored in `/weather` on the SD card. Data
+  comes from Open-Meteo, with MET Norway as a fallback. The earlier sunrise/sunset page
+  and weather note are under Daylight / note on the forecast page.
+- **Daylight:** offline sunrise/sunset from GPS date and coordinates.
   Both GPS date and time must be fresh and calendar-valid; GGA-only updates
   cannot indefinitely reuse an old RMC date. Unavailable dates show a waiting
   message rather than a potentially wrong turnaround-time estimate.

@@ -16,5 +16,9 @@ class S3CapacitiveTouch {
   TwoWire &wire_;
   uint32_t lastProbe_=0;
   uint8_t points_=1;
+  bool failedRead(uint16_t &x,uint16_t &y,Result &result);
+  Result last_=Result::Released;
+  uint16_t lastX_=0,lastY_=0;
+  uint8_t failures_=0;
   bool ready_=false,healthy_=false;
 };

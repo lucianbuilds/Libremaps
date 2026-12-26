@@ -3,7 +3,7 @@
 #include <stdio.h>
 
 namespace UiOptions {
-enum class Kind:uint8_t {Orientation,Units,Theme,LocalTime,Volume,MeshBaud,GpsSource,GpsBaud,GpsReceiverBaud,GpsRate,GpsGnss,GpsPower};
+enum class Kind:uint8_t {Orientation,Units,Theme,LocalTime,Volume,Keyboard,GpsBaud,GpsReceiverBaud,GpsRate,GpsGnss,GpsPower};
 static constexpr uint32_t bauds[]={4800,9600,19200,38400,57600,115200};
 static constexpr uint8_t rates[]={1,2,5,10};
 struct Zone {int16_t minutes;const char *region;};
@@ -21,9 +21,9 @@ static constexpr Zone zones[]={
  {630,"Adelaide daylight"},{660,"Sydney daylight"},{720,"New Zealand std"},
  {765,"Chatham standard"},{780,"New Zealand daylight"},{825,"Chatham daylight"},{840,"Line Islands"}
 };
-inline uint8_t count(Kind kind){return kind==Kind::Volume||kind==Kind::MeshBaud||kind==Kind::GpsBaud||kind==Kind::GpsReceiverBaud?6:kind==Kind::GpsRate?4:
- kind==Kind::LocalTime?sizeof(zones)/sizeof(zones[0]):kind==Kind::Orientation?4:kind==Kind::Theme||kind==Kind::GpsGnss?3:2;}
-inline int value(Kind kind,uint8_t index){return kind==Kind::Volume?index*20:kind==Kind::MeshBaud||kind==Kind::GpsBaud||kind==Kind::GpsReceiverBaud?bauds[index]:
+inline uint8_t count(Kind kind){return kind==Kind::Volume||kind==Kind::GpsBaud||kind==Kind::GpsReceiverBaud?6:kind==Kind::GpsRate?4:
+ kind==Kind::LocalTime?sizeof(zones)/sizeof(zones[0]):kind==Kind::Orientation?4:kind==Kind::Theme||kind==Kind::Keyboard||kind==Kind::GpsGnss?3:2;}
+inline int value(Kind kind,uint8_t index){return kind==Kind::Volume?index*20:kind==Kind::GpsBaud||kind==Kind::GpsReceiverBaud?bauds[index]:
  kind==Kind::GpsRate?rates[index]:kind==Kind::LocalTime?zones[index].minutes:index;}
 inline void timeLabel(int minutes,const char *region,char *out,size_t size){
   const int absolute=minutes<0?-minutes:minutes;
@@ -35,9 +35,8 @@ inline void offsetLabel(int minutes,char *out,size_t size){
   timeLabel(minutes,"Custom",out,size);
 }
 inline void label(Kind kind,uint8_t index,char *out,size_t size){
-  if(kind==Kind::GpsSource){snprintf(out,size,"%s",index?"XIAO gateway GPS":"Direct GPS UART");return;}
   if(kind==Kind::Volume){snprintf(out,size,"%u%%",index*20);return;}
-  if(kind==Kind::MeshBaud||kind==Kind::GpsBaud||kind==Kind::GpsReceiverBaud){snprintf(out,size,"%lu baud",(unsigned long)bauds[index]);return;}
+  if(kind==Kind::GpsBaud||kind==Kind::GpsReceiverBaud){snprintf(out,size,"%lu baud",(unsigned long)bauds[index]);return;}
   if(kind==Kind::GpsRate){snprintf(out,size,"%u Hz",rates[index]);return;}
   if(kind==Kind::GpsGnss){const char *names[]={"GPS (+ existing SBAS/QZSS)","GPS + GLONASS","GPS + Galileo"};snprintf(out,size,"%s",names[index]);return;}
   if(kind==Kind::GpsPower){snprintf(out,size,"%s",index?"GPS power save (GPS-only)":"GPS continuous tracking");return;}
@@ -45,6 +44,7 @@ inline void label(Kind kind,uint8_t index,char *out,size_t size){
   const char *orientations[]={"Portrait","Landscape","Portrait flipped","Landscape flipped"};
   const char *themes[]={"Light","Night","Red light"};
   const char *units[]={"Metric","Imperial"};
-  snprintf(out,size,"%s",kind==Kind::Orientation?orientations[index]:kind==Kind::Theme?themes[index]:units[index]);
+  const char *keyboards[]={"QWERTY","QWERTZ","AZERTY"};
+  snprintf(out,size,"%s",kind==Kind::Orientation?orientations[index]:kind==Kind::Theme?themes[index]:kind==Kind::Keyboard?keyboards[index]:units[index]);
 }
 }

@@ -1,15 +1,15 @@
 # Libremaps: current interface and driving tools
 
-Home contains **Maps, Driving, Waypoints, Compass, Settings, Other**. Maps and
-Driving share the first row. Other contains Daylight, Elevation, Emergency,
-Device, Bookmarks, and Routes. Home has no GPS/offline sentence or map
+Home contains **Maps, Driving, Waypoints, Compass, Settings, Workout, Weather,
+Assistant, Calculator, Trails, Meshtastic, Bike**.
+Emergency, Bookmarks, Routes, Elevation and
+Device information are in Settings. Home has no GPS/offline sentence or map
 copyright footer. Maps retains its OpenStreetMap attribution.
 
 ## Settings and status bar
 
 Settings > Apps opens separate settings for Maps, Driving, Waypoints, Daylight,
-Emergency, Bookmarks, and Device. Compass and Elevation are grouped into Maps
-settings. GPS / Power is a system Settings entry rather than a Home app.
+and more. Compass is grouped into Maps settings. GPS / Power is a system Settings entry rather than a Home app.
 
 The top bar reserves 24 physical pixels and shifts drawing and touch coordinates
 together. It shows fresh GPS local time (using the selected fixed UTC offset),
@@ -170,12 +170,13 @@ replacing geofences.bin replaces the saved reminder list.
 
 ## Wireless and verification
 
-Meshtastic is absent from the launcher and app settings; its protocol/framework
-code remains for later use. No network/radio start path is exposed. The display
-explicitly stops Wi-Fi and any enabled Bluetooth controller at startup, without
-initializing an IP/network stack. Wi-Fi connectivity has not been added. A
-separately powered radio has its own firmware and cannot have its RF power
-controlled by this display without a hardware control link.
+Meshtastic is on the home screen. It talks to the optional XIAO radio board over one
+wire (screen GPIO44 to XIAO D3 / GPIO4, plus ground) and has no effect without it. The
+XIAO runs its own firmware from `xiao_gateway`, and once connected it can transmit
+messages and, if sharing is on, positions. The display stops any enabled Bluetooth
+controller at startup. Wi-Fi is station-only: it is off at boot, starts when the user
+turns it on in Settings > Wi-Fi (or when "On at boot" is set), and shows a 1-3 bar
+icon in the top bar while connected. Saved network passwords are stored in flash.
 
 See VALIDATION.md for compile and host-test results. New display appearance,
 touch interactions, SD concurrency, audio, receiver status transitions, and RF

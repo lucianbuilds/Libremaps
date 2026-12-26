@@ -18,6 +18,7 @@
 #include "WeatherSync.h"
 
 namespace SerialDebug {
+inline bool (*extra)(char *command) = nullptr;  // the sketch adds app-specific commands
 inline char line[160];
 inline size_t length = 0;
 inline const char *firstArg(const char *text) {  // text after the first space
@@ -145,7 +146,7 @@ inline void doNtp() {
 }
 
 inline void doSyncClock() {
-  const bool ok = NetCheck::syncClock();
+  const bool ok = NetCheck::syncClock(true);
   Serial.printf("[DBG] syncClock -> %d (code %d)\n", ok ? 1 : 0, NetCheck::lastSyncCode);
   printTime();
 }
@@ -245,7 +246,7 @@ inline void run(char *command, Preferences &prefs) {
     Serial.println("[DBG] rebooting");
     delay(100);
     ESP.restart();
-  } else Serial.println("[DBG] unknown command; type help");
+  } else if (!(extra && extra(command))) Serial.println("[DBG] unknown command; type help");
 }
 
 // Logs every Wi-Fi driver event, so a failing join shows its reason on the console.

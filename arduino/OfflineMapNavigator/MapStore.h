@@ -10,12 +10,15 @@
 class MapStore {
  public:
   explicit MapStore(fs::FS &fs) : fs_(fs),cache_(fs) {}
+  ~MapStore(){free(rows_);}
   void enableCache(size_t bytes){cache_.configure(bytes);}
   void clearCache(){cache_.clear();}
   // Time budget for one map frame, as a millis() deadline; 0 disables it. Past the
   // deadline the visit stops, so the loop can answer touches, and truncated() is
   // set so the caller draws the rest on a later frame.
   static inline uint32_t frameDeadline = 0;
+  // When set, a frame past its deadline goes on unless this returns true (a finger is waiting).
+  static inline bool (*frameInterrupt)() = nullptr;
   bool truncated() const { return truncated_; }
   bool verifyCache(){return cache_.verify();}
   uint32_t cacheRepairs()const{return cache_.repairs();}
@@ -62,6 +65,15 @@ class MapStore {
   fs::FS &fs_;
   MapTileCache cache_;
   Tile current_;
+  // The parsed index. Reading the text again for every frame took about 50 ms, so it
+  // is parsed once and again whenever the tile cache is cleared (a changed card or a
+  // finished map download). Without memory for it, or while the cache is off, the
+  // text is read as before.
+  Tile *rows_=nullptr;
+  uint32_t rowCount_=0,rowsGeneration_=0;
+  bool rowsValid_=false;
+  bool loadRows();
+  template<class Visit> bool forEachTile(Visit visit);
   bool parseIndexLine(char *line, Tile &tile) const;
   bool isLayerEnabled(FeatureType type, const LayerSettings &layers) const;
   ViewBounds viewportBounds(const MapView &view, uint16_t screenWidth,
@@ -69,6 +81,7 @@ class MapStore {
   bool viewCouldContain(const ViewBounds &bounds, const GeoPoint *points,
                         uint16_t pointCount) const;
   bool truncated_ = false;
+  static bool frameOver() { return frameDeadline && int32_t(millis() - frameDeadline) > 0 && (!frameInterrupt || frameInterrupt()); }
   bool visitTile(const Tile &tile, const ViewBounds &bounds,
                  const LayerSettings &layers, FeatureVisitor visitor,
                  void *context, uint8_t activeZoom, uint8_t quality, bool overview, bool &stopped);

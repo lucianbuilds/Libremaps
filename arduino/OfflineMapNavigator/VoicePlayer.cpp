@@ -63,6 +63,97 @@ bool VoicePlayer::initialize(TwoWire &bus){
   (void)bus;snprintf(error_,sizeof(error_),"Audio requires the ES3C35P board profile");return false;
 #endif
 }
+bool VoicePlayer::micOpen(int dinPin){
+#if defined(ARDUINO_ARCH_ESP32) && CONFIG_BOARD_PROFILE == 1
+  if(!channel_||dinPin==19||dinPin==20||dinPin<0)return false; // 19/20 are the USB pins
+  if(rx_){auto old=(i2s_chan_handle_t)rx_;i2s_channel_disable(old);i2s_del_channel(old);rx_=nullptr;}
+  i2s_chan_info_t info={};
+  if(i2s_channel_get_info((i2s_chan_handle_t)channel_,&info)!=ESP_OK)return false;
+  i2s_chan_config_t config=I2S_CHANNEL_DEFAULT_CONFIG(info.id,I2S_ROLE_MASTER);
+  config.dma_desc_num=6;config.dma_frame_num=256;
+  i2s_chan_handle_t rx=nullptr;
+  if(i2s_new_channel(&config,nullptr,&rx)!=ESP_OK)return false;
+  i2s_std_config_t standard={};
+  standard.clk_cfg=I2S_STD_CLK_DEFAULT_CONFIG(16000);standard.clk_cfg.mclk_multiple=I2S_MCLK_MULTIPLE_256;
+  standard.slot_cfg=I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT,I2S_SLOT_MODE_STEREO);
+  standard.gpio_cfg.mclk=(gpio_num_t)CONFIG_AUDIO_MCLK;standard.gpio_cfg.bclk=(gpio_num_t)CONFIG_AUDIO_BCLK;
+  standard.gpio_cfg.ws=(gpio_num_t)CONFIG_AUDIO_WS;standard.gpio_cfg.dout=I2S_GPIO_UNUSED;standard.gpio_cfg.din=(gpio_num_t)dinPin;
+  if(i2s_channel_init_std_mode(rx,&standard)!=ESP_OK){i2s_del_channel(rx);return false;}
+  rx_=rx;return true;
+#else
+  (void)dinPin;return false;
+#endif
+}
+void VoicePlayer::micRelease(){
+  if(micPcm_){free(micPcm_);micPcm_=nullptr;}micSamples_=0;
+}
+bool VoicePlayer::micProbe(TwoWire &bus,int dinPin,uint32_t &avgLeft,uint32_t &avgRight,uint32_t &peak){
+#if defined(ARDUINO_ARCH_ESP32) && CONFIG_BOARD_PROFILE == 1
+  avgLeft=avgRight=peak=0;
+  if(micBusy_)return false;
+  if(!initialize(bus)||!micOpen(dinPin))return false;
+  auto rx=(i2s_chan_handle_t)rx_;
+  if(i2s_channel_enable(rx)!=ESP_OK)return false;
+  int16_t frame[512];uint64_t l=0,r=0;uint32_t n=0;int32_t top=0;
+  for(int pass=0;pass<12;++pass){
+    size_t got=0;if(i2s_channel_read(rx,frame,sizeof(frame),&got,200)!=ESP_OK)break;
+    if(pass<3)continue; // skip the start-up burst
+    for(size_t i=0;i+1<got/2;i+=2){l+=abs(frame[i]);r+=abs(frame[i+1]);++n;top=std::max<int32_t>(top,std::max<int32_t>(abs(frame[i]),abs(frame[i+1])));}
+  }
+  i2s_channel_disable(rx);
+  if(n){avgLeft=uint32_t(l/n);avgRight=uint32_t(r/n);peak=top;}
+  return true;
+#else
+  (void)bus;(void)dinPin;avgLeft=avgRight=peak=0;return false;
+#endif
+}
+bool VoicePlayer::micStart(TwoWire &bus,uint32_t maxSeconds,int dinPin){
+#if defined(ARDUINO_ARCH_ESP32) && CONFIG_BOARD_PROFILE == 1
+  if(busy_||micBusy_)return false;
+  if(!initialize(bus))return false;
+  if(!micOpen(dinPin>=0?dinPin:micPin>=0?micPin:CONFIG_AUDIO_DIN)){snprintf(error_,sizeof(error_),"Cannot open the microphone");return false;}
+  micRelease();
+  micMax_=maxSeconds*16000UL;
+  micPcm_=(int16_t*)heap_caps_malloc(size_t(micMax_)*4,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT); // stereo while recording
+  if(!micPcm_){snprintf(error_,sizeof(error_),"Not enough PSRAM to record");return false;}
+  micSamples_=0;micStop_=false;micLevel_=0;micBusy_=true;
+  if(xTaskCreate(micWorker,"mic",4096,this,2,nullptr)!=pdPASS){micBusy_=false;micRelease();return false;}
+  return true;
+#else
+  (void)bus;(void)maxSeconds;(void)dinPin;return false;
+#endif
+}
+void VoicePlayer::micWorker(void *context){
+#if defined(ARDUINO_ARCH_ESP32) && CONFIG_BOARD_PROFILE == 1
+  auto &self=*(VoicePlayer*)context;auto rx=(i2s_chan_handle_t)self.rx_;
+  if(i2s_channel_enable(rx)==ESP_OK){
+    uint64_t left=0,right=0;uint32_t frames=0;int16_t block[512];
+    while(!self.micStop_&&frames<self.micMax_){
+      size_t got=0;if(i2s_channel_read(rx,block,sizeof(block),&got,200)!=ESP_OK||!got)continue;
+      const uint32_t n=std::min<uint32_t>(uint32_t(got/4),self.micMax_-frames);
+      int32_t peak=0;
+      for(uint32_t i=0;i<n;++i){const int32_t a=abs(block[2*i]),b=abs(block[2*i+1]);left+=a;right+=b;peak=std::max<int32_t>(peak,std::max<int32_t>(a,b));}
+      if(frames>=1600){memcpy(self.micPcm_+size_t(frames)*2,block,size_t(n)*4);frames+=n;} // drop the first 100 ms (codec settling)
+      else frames+=n;
+      self.micLevel_=peak;
+    }
+    i2s_channel_disable(rx);
+    // Keep the louder of the two slots, as mono, and normalise it.
+    const uint32_t start=std::min<uint32_t>(1600,frames);const uint32_t count=frames-start;
+    const bool useRight=right>left;
+    int16_t *pcm=self.micPcm_;int64_t sum=0;
+    for(uint32_t i=0;i<count;++i){pcm[i]=pcm[(size_t(start)+i)*2+(useRight?1:0)];sum+=pcm[i];}
+    const int32_t mean=count?int32_t(sum/count):0;int32_t top=1;
+    for(uint32_t i=0;i<count;++i){int32_t v=int32_t(pcm[i])-mean;pcm[i]=int16_t(std::max<int32_t>(-32768,std::min<int32_t>(32767,v)));top=std::max<int32_t>(top,abs(v));}
+    const int32_t gain=std::min<int32_t>(40,26000/top);
+    if(gain>1)for(uint32_t i=0;i<count;++i)pcm[i]=int16_t(std::max<int32_t>(-32768,std::min<int32_t>(32767,int32_t(pcm[i])*gain)));
+    self.micSamples_=count;
+  }
+  self.micBusy_=false;vTaskDelete(nullptr);
+#else
+  (void)context;
+#endif
+}
 bool VoicePlayer::play(fs::FS &card,TwoWire &bus,const char *path,bool navigating,bool enabled,uint8_t volume){
   // Navigation passes active-session state; camera alerts pass a trusted live fix.
   if(!navigating||!enabled||!volume||busy_)return false;

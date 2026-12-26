@@ -158,7 +158,7 @@ Eleven generated English voice clips are included in `sdcard/audio` (about
 amplifier. Touch and codec share the existing I²C bus; the audio DMA task never
 accesses SD or touch, avoiding concurrent filesystem/bus operations. The
 amplifier remains muted while idle. No online voice service or text-to-speech
-library is needed on the ESP32. The microphone is not recorded.
+library is needed on the ESP32. The microphone is only used by Other > Assistant, when you press Mic.
 
 Enable **Settings → Spoken navigation** and choose **Voice volume**. Clips
 play only in an explicitly started road-navigation session, with fresh GPS.

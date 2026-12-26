@@ -42,6 +42,17 @@ struct State {
   uint8_t scannedCount = 0;
   Failure failure = Failure::None;
   uint8_t failureReason = 0;  // ESP-IDF disconnect reason, for the "Other" message
+  bool retried = false;       // the one automatic retry after an authentication timeout was used
+  // Auto connect: when no network is joined, join the strongest saved one that is in range.
+  bool autoConnect = true;
+  uint32_t timeoutMs = kConnectTimeoutMs;  // how long one attempt may take
+  bool autoAttempt = false;                // the current attempt was started by auto connect
+  bool autoJoined = false;                 // an auto connect succeeded; the UI shows it once
+  bool suppressAuto = false;               // the user disconnected on purpose: stay off until they join
+  char autoBlockSsid[33] = {0};            // a network that just failed an auto attempt
+  uint32_t autoBlockUntil = 0;
+  uint32_t nextAutoScan = 0;
+  uint32_t beganAt = 0;                    // start of the whole attempt, including the one retry
 };
 inline State state;
 
@@ -122,6 +133,8 @@ inline void setEnabled(bool on) {
       }, WiFiEvent_t::ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
     }
     state.enabled = true;
+    state.suppressAuto = false;
+    state.nextAutoScan = 0;
     return;
   }
   state.enabled = false;
@@ -139,11 +152,14 @@ inline void startScan() {
   state.scanning = true;
 }
 
-inline void connect(const char *ssid, const char *password) {
+inline void connect(const char *ssid, const char *password, bool automatic = false) {
   if (!state.enabled) return;
+  state.autoAttempt = automatic;
+  if (!automatic) state.suppressAuto = false;
   snprintf(state.pendingSsid, sizeof(state.pendingSsid), "%s", ssid);
   snprintf(state.pendingPassword, sizeof(state.pendingPassword), "%s", password);
   state.failure = Failure::None;
+  state.retried = false;
   // Switching networks: end the current association first and let its disconnect
   // event arrive, so that event is not mistaken for this attempt failing.
   if (WiFi.status() == WL_CONNECTED || state.connecting) {
@@ -163,7 +179,27 @@ inline void connect(const char *ssid, const char *password) {
   WiFi.setMinSecurity(legacy ? auth : WIFI_AUTH_WPA2_PSK);
   WiFi.begin(ssid, password);
   state.connecting = true;
-  state.connectStartedAt = millis();
+  state.connectStartedAt = state.beganAt = millis();
+}
+
+// Lets the user leave the current network without auto connect pulling them back.
+inline void disconnectByUser() {
+  state.suppressAuto = true;
+  state.connecting = false;
+  WiFi.disconnect(false, true);
+}
+
+// Starts joining the best saved network from the latest scan. Returns true when it began.
+inline bool autoJoinFromScan() {
+  for (uint8_t i = 0; i < state.scannedCount; ++i) {  // already sorted: saved first, strongest first
+    const Scanned &s = state.scanned[i];
+    const Network *n = savedFor(s.ssid);
+    if (!n) continue;
+    if (state.autoBlockSsid[0] && !strcmp(s.ssid, state.autoBlockSsid) && (int32_t)(state.autoBlockUntil - millis()) > 0) continue;
+    connect(s.ssid, n->password, true);
+    return true;
+  }
+  return false;
 }
 
 // Maps a driver disconnect reason to the cause the user can act on. A password
@@ -214,8 +250,14 @@ inline void pinKnown() {
 
 // Returns true when a scan or connection finished, so the caller can redraw.
 // A failed attempt sets state.failure, which the UI turns into an alert.
+inline void blockAuto() {
+  snprintf(state.autoBlockSsid, sizeof(state.autoBlockSsid), "%s", state.pendingSsid);
+  state.autoBlockUntil = millis() + 60000UL;
+}
+
 inline bool poll(Preferences &prefs) {
   bool changed = false;
+  bool scanJustFinished = false;
   if (state.scanning) {
     const int found = WiFi.scanComplete();
     if (found >= 0 || found == WIFI_SCAN_FAILED) {
@@ -234,6 +276,7 @@ inline bool poll(Preferences &prefs) {
       WiFi.scanDelete();
       state.scanning = false;
       pinKnown();
+      scanJustFinished = true;
       changed = true;
     }
   }
@@ -249,19 +292,44 @@ inline bool poll(Preferences &prefs) {
       state.connecting = false;
       rememberNetwork(state.pendingSsid, state.pendingPassword, prefs);
       pinKnown();
+      if (state.autoAttempt) state.autoJoined = true;
+      state.autoAttempt = false;
       changed = true;
+    } else if (reason == WIFI_REASON_AUTH_EXPIRE && !state.retried) {
+      // The first attempt after boot often times out at authentication although the password is right.
+      state.retried = true;
+      lastDisconnectReason = 0;
+      state.connectStartedAt = millis();
+      WiFi.disconnect(false, false);
+      delay(150);
+      lastDisconnectReason = 0;
+      WiFi.begin(state.pendingSsid, state.pendingPassword);
     } else if (reason != 0) {
       // The driver gave up on this attempt. Stop its automatic retries and report why.
       state.connecting = false;
       WiFi.disconnect(false, false);
       state.failureReason = reason;
-      state.failure = classify(reason, state.pendingPassword[0] != 0);
+      if (state.autoAttempt) blockAuto();
+      else state.failure = classify(reason, state.pendingPassword[0] != 0);
+      state.autoAttempt = false;
       changed = true;
-    } else if (uint32_t(millis() - state.connectStartedAt) >= kConnectTimeoutMs) {
+    } else if (uint32_t(millis() - state.connectStartedAt) >= state.timeoutMs || uint32_t(millis() - state.beganAt) >= state.timeoutMs * 2) {
       state.connecting = false;
       WiFi.disconnect(false, false);
-      state.failure = Failure::Timeout;
+      if (state.autoAttempt) blockAuto();
+      else state.failure = Failure::Timeout;
+      state.autoAttempt = false;
       changed = true;
+    }
+  }
+  // Auto connect: look for saved networks every 20 s while nothing is joined, and join one.
+  if (state.enabled && state.autoConnect && !state.suppressAuto && !connected() && !state.connecting) {
+    if (!state.scanning && (int32_t)(millis() - state.nextAutoScan) >= 0) {
+      state.nextAutoScan = millis() + 20000UL;
+      startScan();
+    }
+    if (scanJustFinished && state.savedCount) {
+      if (autoJoinFromScan()) changed = true;
     }
   }
   return changed;
